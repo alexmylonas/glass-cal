@@ -1,0 +1,9 @@
+[package]
+name = "cal"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+jiff = "1.1.1"
+tao = "0.38.0"
+tray-icon = "0.28.0"
