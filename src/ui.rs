@@ -1,4 +1,6 @@
-use egui::{Align2, CentralPanel, Color32, FontId, Frame, Margin, Pos2, Sense, Stroke, Vec2};
+use egui::{
+    Align2, CentralPanel, Color32, FontFamily, FontId, Frame, Margin, Pos2, Sense, Stroke, Vec2,
+};
 use jiff::civil::Date;
 
 use crate::calendar::CalendarMonth;
@@ -12,6 +14,18 @@ const HEADER_GAP: f32 = 8.0;
 const WEEKDAY_HEIGHT: f32 = 18.0;
 const WEEKDAY_GAP: f32 = 3.0;
 const ROW_HEIGHT: f32 = 25.0;
+
+fn font_regular(size: f32) -> FontId {
+    FontId::proportional(size)
+}
+
+fn font_medium(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("medium".into()))
+}
+
+fn font_semibold(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("semibold".into()))
+}
 
 pub fn window_height(weeks: usize) -> f64 {
     let fixed = PADDING * 2.0 + HEADER_HEIGHT + HEADER_GAP + WEEKDAY_HEIGHT + WEEKDAY_GAP;
@@ -65,7 +79,7 @@ pub fn render_calendar(ui: &mut egui::Ui, month: &mut CalendarMonth, today: Date
                 header_rect.center(),
                 Align2::CENTER_CENTER,
                 month.short_title(),
-                FontId::proportional(13.5),
+                font_semibold(13.5),
                 title_color,
             );
             if title_resp.clicked() {
@@ -83,8 +97,8 @@ pub fn render_calendar(ui: &mut egui::Ui, month: &mut CalendarMonth, today: Date
                         rect.center(),
                         Align2::CENTER_CENTER,
                         header,
-                        FontId::proportional(10.5),
-                        Color32::from_white_alpha(140),
+                        font_medium(10.5),
+                        Color32::from_white_alpha(145),
                     );
                 }
             });
@@ -103,35 +117,35 @@ pub fn render_calendar(ui: &mut egui::Ui, month: &mut CalendarMonth, today: Date
                         if is_today {
                             ui.painter().circle_filled(
                                 rect.center(),
-                                10.5,
-                                Color32::from_rgba_unmultiplied(255, 69, 58, 22),
+                                10.8,
+                                Color32::from_rgba_unmultiplied(255, 69, 58, 26),
                             );
                             ui.painter().circle_stroke(
                                 rect.center(),
-                                10.5,
-                                Stroke::new(1.25, Color32::from_rgb(255, 69, 58)),
+                                10.8,
+                                Stroke::new(1.3, Color32::from_rgb(255, 69, 58)),
                             );
                         } else if response.hovered() {
                             ui.painter().circle_filled(
                                 rect.center(),
-                                10.5,
+                                10.8,
                                 Color32::from_white_alpha(30),
                             );
                         }
 
-                        let color = if is_today {
-                            Color32::WHITE
+                        let (font, color) = if is_today {
+                            (font_semibold(12.0), Color32::WHITE)
                         } else if cell.in_month {
-                            Color32::from_white_alpha(235)
+                            (font_regular(12.0), Color32::from_white_alpha(238))
                         } else {
-                            Color32::from_white_alpha(100)
+                            (font_regular(12.0), Color32::from_white_alpha(100))
                         };
 
                         ui.painter().text(
                             rect.center(),
                             Align2::CENTER_CENTER,
                             cell.date.day().to_string(),
-                            FontId::proportional(11.5),
+                            font,
                             color,
                         );
                     }
@@ -148,8 +162,8 @@ fn nav_chevron(ui: &mut egui::Ui, rect: egui::Rect, id: &str, is_next: bool) -> 
     }
 
     let c = rect.center();
-    let dx = 2.0;
-    let dy = 3.8;
+    let dx = 2.2;
+    let dy = 4.2;
     let (tip_x, tail_x) = if is_next {
         (c.x + dx, c.x - dx)
     } else {
@@ -158,9 +172,9 @@ fn nav_chevron(ui: &mut egui::Ui, rect: egui::Rect, id: &str, is_next: bool) -> 
     let color = if response.hovered() {
         Color32::WHITE
     } else {
-        Color32::from_white_alpha(200)
+        Color32::from_white_alpha(210)
     };
-    let stroke = Stroke::new(1.35, color);
+    let stroke = Stroke::new(1.5, color);
     ui.painter()
         .line_segment([Pos2::new(tail_x, c.y - dy), Pos2::new(tip_x, c.y)], stroke);
     ui.painter()

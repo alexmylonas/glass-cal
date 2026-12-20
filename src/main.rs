@@ -43,6 +43,8 @@ fn run_app() {
 
     let window = Arc::new(build_window(&event_loop, month.week_count()));
     let mut renderer = EguiRenderer::new(Arc::clone(&window), ui::CORNER_RADIUS);
+    let mut warmup_month = month;
+    renderer.warmup(|ui| ui::render_calendar(ui, &mut warmup_month, today));
 
     day_change_check(proxy);
     tray_clicks(tray_proxy);

@@ -105,6 +105,8 @@ impl EguiRenderer {
         surface.configure(&device, &config);
 
         let ctx = egui::Context::default();
+        #[cfg(target_os = "macos")]
+        configure_macos_fonts(&ctx);
         let renderer = Renderer::new(&device, format, RendererOptions::default());
 
         Self {
@@ -163,6 +165,37 @@ impl EguiRenderer {
         }
     }
 
+    /// Pre-parse fonts, stabilize egui's initial layout pass, and upload the font atlas
+    /// to the GPU at startup so the first popover open renders instantaneously.
+    pub fn warmup(&mut self, mut run_ui: impl FnMut(&mut egui::Ui)) {
+        let scale = self.window.scale_factor() as f32;
+        let screen_size_points = Vec2::new(
+            self.config.width as f32 / scale,
+            self.config.height as f32 / scale,
+        );
+
+        for _ in 0..2 {
+            let mut raw_input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, screen_size_points)),
+                ..Default::default()
+            };
+            raw_input
+                .viewports
+                .entry(egui::ViewportId::ROOT)
+                .or_default()
+                .native_pixels_per_point = Some(scale);
+
+            let full_output = self.ctx.run_ui(raw_input, &mut run_ui);
+            for (id, image_delta) in &full_output.textures_delta.set {
+                self.renderer
+                    .update_texture(&self.device, &self.queue, *id, image_delta);
+            }
+            for id in &full_output.textures_delta.free {
+                self.renderer.free_texture(id);
+            }
+        }
+    }
+
     pub fn render(&mut self, run_ui: impl FnMut(&mut egui::Ui)) {
         let scale = self.window.scale_factor() as f32;
         let screen_size_points = Vec2::new(
@@ -182,6 +215,11 @@ impl EguiRenderer {
             .native_pixels_per_point = Some(scale);
 
         let full_output = self.ctx.run_ui(raw_input, run_ui);
+        let needs_repaint = full_output
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .is_some_and(|vo| vo.repaint_delay.is_zero());
+
         let paint_jobs = self
             .ctx
             .tessellate(full_output.shapes, full_output.pixels_per_point);
@@ -200,9 +238,13 @@ impl EguiRenderer {
             CurrentSurfaceTexture::Success(tex) | CurrentSurfaceTexture::Suboptimal(tex) => tex,
             CurrentSurfaceTexture::Outdated | CurrentSurfaceTexture::Lost => {
                 self.surface.configure(&self.device, &self.config);
+                self.window.request_redraw();
                 return;
             }
-            _ => return,
+            _ => {
+                self.window.request_redraw();
+                return;
+            }
         };
 
         let view = output
@@ -253,12 +295,57 @@ impl EguiRenderer {
         for id in &full_output.textures_delta.free {
             self.renderer.free_texture(id);
         }
+
+        if needs_repaint {
+            self.window.request_redraw();
+        }
     }
 
     #[allow(dead_code)]
     pub fn format(&self) -> TextureFormat {
         self.format
     }
+}
+
+#[cfg(target_os = "macos")]
+fn configure_macos_fonts(ctx: &egui::Context) {
+    let Ok(bytes) = std::fs::read("/System/Library/Fonts/SFNS.ttf") else {
+        return;
+    };
+    let bytes: &'static [u8] = Box::leak(bytes.into_boxed_slice());
+
+    let make_sf = |wght: f32| {
+        let mut data = egui::FontData::from_static(bytes);
+        data.tweak = egui::FontTweak {
+            coords: egui::epaint::text::VariationCoords::new([(b"wght", wght), (b"opsz", 17.0)]),
+            ..Default::default()
+        };
+        Arc::new(data)
+    };
+
+    let mut fonts = egui::FontDefinitions::empty();
+    fonts.font_data.insert("sf_regular".into(), make_sf(430.0));
+    fonts.font_data.insert("sf_medium".into(), make_sf(520.0));
+    fonts.font_data.insert("sf_semibold".into(), make_sf(600.0));
+
+    fonts.families.insert(
+        egui::FontFamily::Proportional,
+        vec!["sf_regular".into()],
+    );
+    fonts.families.insert(
+        egui::FontFamily::Monospace,
+        vec!["sf_regular".into()],
+    );
+    fonts.families.insert(
+        egui::FontFamily::Name("medium".into()),
+        vec!["sf_medium".into()],
+    );
+    fonts.families.insert(
+        egui::FontFamily::Name("semibold".into()),
+        vec!["sf_semibold".into()],
+    );
+
+    ctx.set_fonts(fonts);
 }
 
 #[cfg(target_os = "macos")]
