@@ -1,10 +1,13 @@
 use jiff::{ToSpan, ZonedDateTime, civil::Date};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum WeekStart {
+    #[allow(dead_code)]
     Sunday,
     Monday,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct CalendarMonth {
     first: jiff::civil::Date,
     start_at: WeekStart,
@@ -14,7 +17,6 @@ pub struct CalendarCell {
     pub date: Date,
     pub in_month: bool,
 }
-const DIPLAYED_DATES: i8 = 7 * 6;
 
 impl CalendarMonth {
     pub fn new() -> Self {
@@ -24,6 +26,8 @@ impl CalendarMonth {
             start_at: WeekStart::Monday,
         }
     }
+
+    #[allow(dead_code)]
     pub fn weekday_headers(&self) -> [&'static str; 7] {
         match self.start_at {
             WeekStart::Sunday => ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"],
@@ -31,33 +35,55 @@ impl CalendarMonth {
         }
     }
 
+    pub fn short_weekday_headers(&self) -> [&'static str; 7] {
+        match self.start_at {
+            WeekStart::Sunday => ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"],
+            WeekStart::Monday => ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"],
+        }
+    }
+
+    #[allow(dead_code)]
     pub fn title(&self) -> String {
         self.first.strftime("%B %Y").to_string()
+    }
+
+    pub fn short_title(&self) -> String {
+        self.first.strftime("%b %Y").to_string()
     }
 
     pub fn prev(&self) -> Self {
         Self {
             first: self.first.yesterday().unwrap().first_of_month(),
-            start_at: WeekStart::Monday,
+            start_at: self.start_at,
         }
     }
 
     pub fn next(&self) -> Self {
         Self {
             first: self.first.last_of_month().tomorrow().unwrap(),
-            start_at: WeekStart::Monday,
+            start_at: self.start_at,
         }
     }
 
-    pub fn cells(&self) -> Vec<CalendarCell> {
+    fn leading_offset(&self) -> i8 {
         let day = self.first.weekday();
-        let offset = match self.start_at {
+        match self.start_at {
             WeekStart::Sunday => day.to_sunday_zero_offset(),
             WeekStart::Monday => day.to_monday_zero_offset(),
-        };
-        let mut vec: Vec<CalendarCell> = Vec::with_capacity(DIPLAYED_DATES as usize);
+        }
+    }
+
+    pub fn week_count(&self) -> usize {
+        let total = self.leading_offset() as usize + self.first.days_in_month() as usize;
+        total.div_ceil(7)
+    }
+
+    pub fn cells(&self) -> Vec<CalendarCell> {
+        let offset = self.leading_offset();
+        let count = self.week_count() * 7;
+        let mut vec: Vec<CalendarCell> = Vec::with_capacity(count);
         let mut curr = self.first.checked_sub(offset.days()).unwrap();
-        for _ in 0..DIPLAYED_DATES {
+        for _ in 0..count {
             vec.push(CalendarCell {
                 date: curr,
                 in_month: curr.month() == self.first.month(),
@@ -67,6 +93,7 @@ impl CalendarMonth {
         vec
     }
 
+    #[cfg(test)]
     pub fn from_month(d: jiff::civil::Date) -> Self {
         Self {
             first: d.first_of_month(),
@@ -90,11 +117,12 @@ mod tests {
 
     #[test]
     fn check_cells() {
-        // October 1, 2026 is a Thursday (offset 3 with Monday start)
+        // October 1, 2026 is a Thursday (offset 3 with Monday start) -> 3 + 31 = 34 days -> 5 weeks (35 cells)
         let past = CalendarMonth::from_month(jiff::civil::date(2026, 10, 15));
         let cells = past.cells();
 
-        assert_eq!(cells.len(), 42);
+        assert_eq!(past.week_count(), 5);
+        assert_eq!(cells.len(), 35);
 
         assert_eq!(cells[0].date, jiff::civil::date(2026, 9, 28));
         assert!(!cells[0].in_month);
@@ -107,8 +135,19 @@ mod tests {
 
         assert_eq!(cells[34].date, jiff::civil::date(2026, 11, 1));
         assert!(!cells[34].in_month);
+    }
 
-        assert_eq!(cells[41].date, jiff::civil::date(2026, 11, 8));
-        assert!(!cells[41].in_month);
+    #[test]
+    fn check_six_week_month() {
+        // August 1, 2026 is a Saturday (offset 5 with Monday start) -> 5 + 31 = 36 days -> 6 weeks (42 cells)
+        let aug = CalendarMonth::from_month(jiff::civil::date(2026, 8, 10));
+        let cells = aug.cells();
+
+        assert_eq!(aug.week_count(), 6);
+        assert_eq!(cells.len(), 42);
+        assert_eq!(cells[0].date, jiff::civil::date(2026, 7, 27));
+        assert_eq!(cells[5].date, jiff::civil::date(2026, 8, 1));
+        assert_eq!(cells[35].date, jiff::civil::date(2026, 8, 31));
+        assert_eq!(cells[41].date, jiff::civil::date(2026, 9, 6));
     }
 }

@@ -4,6 +4,16 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+egui = "0.35.0"
+egui-wgpu = "0.35.0"
 jiff = "1.1.1"
+pollster = "1.0.3"
 tao = "0.38.0"
 tray-icon = "0.28.0"
+window-vibrancy = "0.8.1"
+raw-window-handle = "0.6.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.5"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSView", "NSResponder", "objc2-core-foundation", "objc2-quartz-core"] }
+objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["std", "CALayer", "objc2-core-foundation"] }

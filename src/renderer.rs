@@ -1,0 +1,318 @@
+use std::sync::Arc;
+
+use egui::{Event as EguiEvent, PointerButton, Pos2, RawInput, Rect, Vec2};
+use egui_wgpu::wgpu::{
+    self, CommandEncoderDescriptor, CurrentSurfaceTexture, Device, DeviceDescriptor, Instance,
+    InstanceDescriptor, LoadOp, Operations, PowerPreference, Queue, RenderPassColorAttachment,
+    RenderPassDescriptor, RequestAdapterOptions, StoreOp, Surface, SurfaceConfiguration,
+    TextureFormat, TextureViewDescriptor,
+};
+use egui_wgpu::{Renderer, RendererOptions, ScreenDescriptor};
+use tao::event::{ElementState, MouseButton, WindowEvent};
+use tao::window::Window;
+
+#[cfg(target_os = "macos")]
+use std::ptr::NonNull;
+#[cfg(target_os = "macos")]
+use objc2::{MainThreadMarker, rc::Retained};
+#[cfg(target_os = "macos")]
+use objc2_app_kit::{NSAutoresizingMaskOptions, NSView};
+#[cfg(target_os = "macos")]
+use raw_window_handle::{
+    AppKitDisplayHandle, AppKitWindowHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle,
+};
+#[cfg(target_os = "macos")]
+use window_vibrancy::{
+    LiquidGlassOptions, NSGlassEffectViewStyle, NSVisualEffectMaterial, NSVisualEffectState,
+    apply_liquid_glass, apply_vibrancy,
+};
+
+pub struct EguiRenderer {
+    surface: Surface<'static>,
+    device: Device,
+    queue: Queue,
+    config: SurfaceConfiguration,
+    format: TextureFormat,
+    ctx: egui::Context,
+    renderer: Renderer,
+    pending_events: Vec<EguiEvent>,
+    cursor_pos: Pos2,
+    window: Arc<Window>,
+    #[cfg(target_os = "macos")]
+    _metal_view: Retained<NSView>,
+}
+
+impl EguiRenderer {
+    pub fn new(window: Arc<Window>, corner_radius: f64) -> Self {
+        let size = window.inner_size();
+        let instance = Instance::new(InstanceDescriptor::new_without_display_handle());
+
+        #[cfg(target_os = "macos")]
+        let (surface, _metal_view) = create_macos_glass_surface(&instance, &window, corner_radius);
+
+        #[cfg(not(target_os = "macos"))]
+        let surface = {
+            let _ = corner_radius;
+            instance
+                .create_surface(Arc::clone(&window))
+                .expect("failed to create wgpu surface")
+        };
+
+        let adapter = pollster::block_on(instance.request_adapter(&RequestAdapterOptions {
+            power_preference: PowerPreference::LowPower,
+            compatible_surface: Some(&surface),
+            force_fallback_adapter: false,
+        }))
+        .expect("no suitable GPU adapter found");
+
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&DeviceDescriptor::default()))
+                .expect("failed to create wgpu device");
+
+        let caps = surface.get_capabilities(&adapter);
+        // egui expects a non-sRGB (gamma-space) target format
+        let format = caps
+            .formats
+            .iter()
+            .copied()
+            .find(|f| !f.is_srgb())
+            .unwrap_or(caps.formats[0]);
+
+        // On Metal, wgpu-hal only calls `render_layer.setOpaque(false)` for PostMultiplied.
+        let alpha_mode = caps
+            .alpha_modes
+            .iter()
+            .copied()
+            .find(|m| *m == wgpu::CompositeAlphaMode::PostMultiplied)
+            .or_else(|| {
+                caps.alpha_modes
+                    .iter()
+                    .copied()
+                    .find(|m| *m == wgpu::CompositeAlphaMode::PreMultiplied)
+            })
+            .unwrap_or(caps.alpha_modes[0]);
+
+        let config = SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format,
+            width: size.width.max(1),
+            height: size.height.max(1),
+            present_mode: caps.present_modes[0],
+            alpha_mode,
+            view_formats: vec![],
+            desired_maximum_frame_latency: 2,
+        };
+        surface.configure(&device, &config);
+
+        let ctx = egui::Context::default();
+        let renderer = Renderer::new(&device, format, RendererOptions::default());
+
+        Self {
+            surface,
+            device,
+            queue,
+            config,
+            format,
+            ctx,
+            renderer,
+            pending_events: Vec::new(),
+            cursor_pos: Pos2::ZERO,
+            window,
+            #[cfg(target_os = "macos")]
+            _metal_view,
+        }
+    }
+
+    pub fn resize(&mut self, width: u32, height: u32) {
+        if width > 0 && height > 0 {
+            self.config.width = width;
+            self.config.height = height;
+            self.surface.configure(&self.device, &self.config);
+        }
+    }
+
+    pub fn handle_window_event(&mut self, event: &WindowEvent<'_>) {
+        let scale = self.window.scale_factor() as f32;
+        match event {
+            WindowEvent::Resized(size) => {
+                self.resize(size.width, size.height);
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                self.cursor_pos = Pos2::new(position.x as f32 / scale, position.y as f32 / scale);
+                self.pending_events
+                    .push(EguiEvent::PointerMoved(self.cursor_pos));
+            }
+            WindowEvent::CursorLeft { .. } => {
+                self.pending_events.push(EguiEvent::PointerGone);
+            }
+            WindowEvent::MouseInput { state, button, .. } => {
+                let button = match button {
+                    MouseButton::Left => PointerButton::Primary,
+                    MouseButton::Right => PointerButton::Secondary,
+                    MouseButton::Middle => PointerButton::Middle,
+                    _ => return,
+                };
+                self.pending_events.push(EguiEvent::PointerButton {
+                    pos: self.cursor_pos,
+                    button,
+                    pressed: *state == ElementState::Pressed,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            _ => {}
+        }
+    }
+
+    pub fn render(&mut self, run_ui: impl FnMut(&mut egui::Ui)) {
+        let scale = self.window.scale_factor() as f32;
+        let screen_size_points = Vec2::new(
+            self.config.width as f32 / scale,
+            self.config.height as f32 / scale,
+        );
+
+        let mut raw_input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, screen_size_points)),
+            events: std::mem::take(&mut self.pending_events),
+            ..Default::default()
+        };
+        raw_input
+            .viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .native_pixels_per_point = Some(scale);
+
+        let full_output = self.ctx.run_ui(raw_input, run_ui);
+        let paint_jobs = self
+            .ctx
+            .tessellate(full_output.shapes, full_output.pixels_per_point);
+
+        let screen_descriptor = ScreenDescriptor {
+            size_in_pixels: [self.config.width, self.config.height],
+            pixels_per_point: full_output.pixels_per_point,
+        };
+
+        for (id, image_delta) in &full_output.textures_delta.set {
+            self.renderer
+                .update_texture(&self.device, &self.queue, *id, image_delta);
+        }
+
+        let output = match self.surface.get_current_texture() {
+            CurrentSurfaceTexture::Success(tex) | CurrentSurfaceTexture::Suboptimal(tex) => tex,
+            CurrentSurfaceTexture::Outdated | CurrentSurfaceTexture::Lost => {
+                self.surface.configure(&self.device, &self.config);
+                return;
+            }
+            _ => return,
+        };
+
+        let view = output
+            .texture
+            .create_view(&TextureViewDescriptor::default());
+
+        let mut encoder = self
+            .device
+            .create_command_encoder(&CommandEncoderDescriptor {
+                label: Some("egui_encoder"),
+            });
+
+        self.renderer.update_buffers(
+            &self.device,
+            &self.queue,
+            &mut encoder,
+            &paint_jobs,
+            &screen_descriptor,
+        );
+
+        {
+            let render_pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                label: Some("egui_render_pass"),
+                color_attachments: &[Some(RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: Operations {
+                        load: LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                occlusion_query_set: None,
+                timestamp_writes: None,
+                multiview_mask: None,
+            });
+            self.renderer.render(
+                &mut render_pass.forget_lifetime(),
+                &paint_jobs,
+                &screen_descriptor,
+            );
+        }
+
+        self.queue.submit(std::iter::once(encoder.finish()));
+        output.present();
+
+        for id in &full_output.textures_delta.free {
+            self.renderer.free_texture(id);
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn format(&self) -> TextureFormat {
+        self.format
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn create_macos_glass_surface(
+    instance: &Instance,
+    window: &Window,
+    corner_radius: f64,
+) -> (Surface<'static>, Retained<NSView>) {
+    let mtm = MainThreadMarker::new().expect("EguiRenderer must be created on the main thread");
+
+    let root_view: &NSView = match window
+        .window_handle()
+        .expect("window handle unavailable")
+        .as_raw()
+    {
+        RawWindowHandle::AppKit(handle) => unsafe { handle.ns_view.cast::<NSView>().as_ref() },
+        _ => panic!("expected an AppKit window handle on macOS"),
+    };
+
+    // Host wgpu's CAMetalLayer inside a child NSView so native glass/vibrancy
+    // inserted below it renders behind our UI instead of covering it.
+    let metal_view = NSView::initWithFrame(mtm.alloc(), root_view.bounds());
+    metal_view.setWantsLayer(true);
+    metal_view.setAutoresizingMask(
+        NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
+    );
+    if let Some(layer) = metal_view.layer() {
+        layer.setCornerRadius(corner_radius);
+        layer.setMasksToBounds(true);
+    }
+    root_view.addSubview(&metal_view);
+
+    // Apply macOS 26+ Liquid Glass behind `metal_view`, falling back to vibrancy on older macOS.
+    let glass_options = LiquidGlassOptions::new(NSGlassEffectViewStyle::Regular)
+        .radius(corner_radius)
+        .tint_color((18, 20, 26, 65));
+    if apply_liquid_glass(window, glass_options).is_err() {
+        let _ = apply_vibrancy(
+            window,
+            NSVisualEffectMaterial::HudWindow,
+            Some(NSVisualEffectState::Active),
+            Some(corner_radius),
+        );
+    }
+
+    let surface = unsafe {
+        instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
+            raw_display_handle: Some(RawDisplayHandle::AppKit(AppKitDisplayHandle::new())),
+            raw_window_handle: RawWindowHandle::AppKit(AppKitWindowHandle::new(
+                NonNull::from(&*metal_view).cast(),
+            )),
+        })
+    }
+    .expect("failed to create wgpu surface");
+
+    (surface, metal_view)
+}

@@ -1,10 +1,12 @@
 use core::time;
 use jiff::ZonedDateTime;
-use std::thread::{self};
+use jiff::civil::Date;
+use std::sync::Arc;
+use std::thread;
 use tao::dpi::{LogicalSize, PhysicalPosition};
 use tao::event::{Event, StartCause, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy, EventLoopWindowTarget};
-use tao::platform::macos::{ActivationPolicy, EventLoopExtMacOS};
+use tao::platform::macos::{ActivationPolicy, EventLoopExtMacOS, WindowBuilderExtMacOS};
 use tao::window::{Window, WindowBuilder};
 use tray_icon::{
     MouseButton::{Left, Right},
@@ -13,6 +15,11 @@ use tray_icon::{
 use tray_icon::{Rect, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 mod calendar;
+mod renderer;
+mod ui;
+
+use calendar::CalendarMonth;
+use renderer::EguiRenderer;
 
 enum AppEvent {
     DateChanged(ZonedDateTime),
@@ -21,28 +28,21 @@ enum AppEvent {
 }
 
 fn main() {
-    let now = ZonedDateTime::now();
-    let day = now.day();
-    let month = now.month();
-    let year = now.year();
-    let hour = now.hour();
-    //  let tz = get_timezone();
-
     run_app();
 }
 
 fn run_app() {
-    let mut now = ZonedDateTime::now();
-    //    let (tx, rx) = channel();
-    //    day_change_check(tx);
-
     let mut tray_icon: Option<TrayIcon> = None;
     let mut event_loop = EventLoopBuilder::<AppEvent>::with_user_event().build();
 
     let proxy = event_loop.create_proxy();
     let tray_proxy = event_loop.create_proxy();
 
-    let window = build_window(&event_loop);
+    let mut month = CalendarMonth::new();
+    let mut today = ZonedDateTime::now().date();
+
+    let window = Arc::new(build_window(&event_loop, month.week_count()));
+    let mut renderer = EguiRenderer::new(Arc::clone(&window), ui::CORNER_RADIUS);
 
     day_change_check(proxy);
     tray_clicks(tray_proxy);
@@ -51,9 +51,18 @@ fn run_app() {
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
 
-        handle_event(control_flow, event, &mut tray_icon, &window);
+        handle_event(
+            control_flow,
+            event,
+            &mut tray_icon,
+            &window,
+            &mut renderer,
+            &mut month,
+            &mut today,
+        );
     });
 }
+
 fn tray_clicks(t_proxy: EventLoopProxy<AppEvent>) {
     TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| match event {
         TrayIconEvent::Click {
@@ -81,46 +90,55 @@ fn handle_event(
     event: Event<'_, AppEvent>,
     tray_icon: &mut Option<TrayIcon>,
     window: &Window,
+    renderer: &mut EguiRenderer,
+    month: &mut CalendarMonth,
+    today: &mut Date,
 ) {
     match event {
         Event::NewEvents(StartCause::Init) => {
             let title = ZonedDateTime::now().strftime("%a %b %d").to_string();
             *tray_icon = Some(TrayIconBuilder::new().with_title(title).build().unwrap());
         }
-
-        Event::WindowEvent {
-            event: WindowEvent::CloseRequested,
-            ..
-        } => {
-            println!("The close button was pressed, stopping");
-            *cf = ControlFlow::Exit
+        Event::WindowEvent { event, .. } => {
+            renderer.handle_window_event(&event);
+            match event {
+                WindowEvent::CloseRequested => {
+                    println!("The close button was pressed, stopping");
+                    *cf = ControlFlow::Exit;
+                }
+                WindowEvent::Focused(false) => {
+                    window.set_visible(false);
+                }
+                _ => {
+                    window.request_redraw();
+                }
+            }
         }
-        Event::WindowEvent {
-            event: WindowEvent::Focused(false),
-            ..
-        } => {
-            window.set_visible(false);
-        }
-        // Event::MainEventsCleared => {
-        // Application update code.
-        //
-        //
-        // Queue a redrawRequested Event
-        //    window.request_redraw();
-        //}
         Event::RedrawRequested(_) => {
-            // Redraw the application
+            let prev_month = *month;
+            renderer.render(|ui| ui::render_calendar(ui, month, *today));
+            if *month != prev_month {
+                if month.week_count() != prev_month.week_count() {
+                    window.set_inner_size(LogicalSize::new(
+                        ui::WINDOW_WIDTH,
+                        ui::window_height(month.week_count()),
+                    ));
+                }
+                window.request_redraw();
+            }
         }
         Event::UserEvent(AppEvent::DateChanged(new_date)) => {
             println!("New tick: {new_date}");
+            *today = new_date.date();
             if let Some(tray) = tray_icon {
-                tray.set_title(Some(new_date.strftime("%a %b %d").to_string()))
+                tray.set_title(Some(new_date.strftime("%a %b %d").to_string()));
             }
+            window.request_redraw();
         }
         Event::UserEvent(AppEvent::LeftClick(tray_icon_event)) => {
             println!("Left Click: {tray_icon_event:?}");
             if window.is_visible() {
-                window.set_visible(false)
+                window.set_visible(false);
             } else {
                 let win_width = window.outer_size().width as f64;
                 let x = tray_icon_event.position.x + (tray_icon_event.size.width as f64 / 2.0)
@@ -130,10 +148,11 @@ fn handle_event(
                 window.set_outer_position(PhysicalPosition::new(x, y));
                 window.set_visible(true);
                 window.set_focus();
+                window.request_redraw();
             }
         }
         Event::UserEvent(AppEvent::RightClick(tray_icon_event)) => {
-            println!("Right Click: {tray_icon_event:?}")
+            println!("Right Click: {tray_icon_event:?}");
         }
         _ => (),
     }
@@ -158,10 +177,12 @@ fn day_change_check(proxy: EventLoopProxy<AppEvent>) {
     });
 }
 
-fn build_window(event_loop: &EventLoopWindowTarget<AppEvent>) -> Window {
+fn build_window(event_loop: &EventLoopWindowTarget<AppEvent>, weeks: usize) -> Window {
     WindowBuilder::new()
-        .with_inner_size(LogicalSize::new(210.0, 210.0))
+        .with_inner_size(LogicalSize::new(ui::WINDOW_WIDTH, ui::window_height(weeks)))
         .with_decorations(false)
+        .with_transparent(true)
+        .with_has_shadow(false)
         .with_always_on_top(true)
         .with_visible(false)
         .build(event_loop)
