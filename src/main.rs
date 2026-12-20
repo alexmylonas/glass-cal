@@ -2,8 +2,8 @@ use core::time;
 use jiff::ZonedDateTime;
 use std::thread::{self};
 use tao::dpi::{LogicalSize, PhysicalPosition};
-use tao::event::{self, Event, StartCause, WindowEvent};
-use tao::event_loop::{self, ControlFlow, EventLoopBuilder, EventLoopProxy, EventLoopWindowTarget};
+use tao::event::{Event, StartCause, WindowEvent};
+use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy, EventLoopWindowTarget};
 use tao::platform::macos::{ActivationPolicy, EventLoopExtMacOS};
 use tao::window::{Window, WindowBuilder};
 use tray_icon::{
@@ -11,6 +11,9 @@ use tray_icon::{
     MouseButtonState::Up,
 };
 use tray_icon::{Rect, TrayIcon, TrayIconBuilder, TrayIconEvent};
+
+mod calendar;
+
 enum AppEvent {
     DateChanged(ZonedDateTime),
     LeftClick(Rect),
