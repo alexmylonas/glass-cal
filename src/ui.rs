@@ -32,7 +32,12 @@ pub fn window_height(weeks: usize) -> f64 {
     (fixed + weeks as f32 * ROW_HEIGHT) as f64
 }
 
-pub fn render_calendar(ui: &mut egui::Ui, month: &mut CalendarMonth, today: Date) {
+pub fn render_calendar(
+    ui: &mut egui::Ui,
+    month: &mut CalendarMonth,
+    today: Date,
+    selected: &mut Option<Date>,
+) {
     let panel_frame = Frame::NONE.inner_margin(Margin::same(PADDING as i8));
 
     CentralPanel::default_margins()
@@ -111,10 +116,31 @@ pub fn render_calendar(ui: &mut egui::Ui, month: &mut CalendarMonth, today: Date
             for week in cells.chunks(7) {
                 ui.horizontal(|ui| {
                     for cell in week {
-                        let (rect, response) = ui.allocate_exact_size(cell_size, Sense::hover());
-                        let is_today = cell.date == today;
+                        let (rect, response) = ui.allocate_exact_size(cell_size, Sense::click());
+                        if response.clicked() {
+                            if *selected == Some(cell.date) {
+                                *selected = None;
+                            } else {
+                                *selected = Some(cell.date);
+                            }
+                        }
 
-                        if is_today {
+                        let is_today = cell.date == today;
+                        let is_selected = *selected == Some(cell.date);
+
+                        if is_selected && is_today {
+                            ui.painter().circle_filled(
+                                rect.center(),
+                                10.8,
+                                Color32::from_rgb(255, 69, 58),
+                            );
+                        } else if is_selected {
+                            ui.painter().circle_filled(
+                                rect.center(),
+                                10.8,
+                                Color32::from_white_alpha(230),
+                            );
+                        } else if is_today {
                             ui.painter().circle_filled(
                                 rect.center(),
                                 10.8,
@@ -133,7 +159,11 @@ pub fn render_calendar(ui: &mut egui::Ui, month: &mut CalendarMonth, today: Date
                             );
                         }
 
-                        let (font, color) = if is_today {
+                        let (font, color) = if is_selected && is_today {
+                            (font_semibold(12.0), Color32::WHITE)
+                        } else if is_selected {
+                            (font_semibold(12.0), Color32::from_rgb(20, 22, 28))
+                        } else if is_today {
                             (font_semibold(12.0), Color32::WHITE)
                         } else if cell.in_month {
                             (font_regular(12.0), Color32::from_white_alpha(238))
