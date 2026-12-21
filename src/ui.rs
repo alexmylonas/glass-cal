@@ -96,8 +96,8 @@ pub fn render_calendar(
             // Two-letter Swiss weekday headers (Mo Tu We Th Fr Sa Su)
             ui.horizontal(|ui| {
                 for header in month.short_weekday_headers() {
-                    let (rect, _) =
-                        ui.allocate_exact_size(Vec2::new(col_width, WEEKDAY_HEIGHT), Sense::hover());
+                    let (rect, _) = ui
+                        .allocate_exact_size(Vec2::new(col_width, WEEKDAY_HEIGHT), Sense::hover());
                     ui.painter().text(
                         rect.center(),
                         Align2::CENTER_CENTER,

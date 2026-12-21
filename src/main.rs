@@ -44,9 +44,7 @@ impl App {
         let window = Arc::new(build_window(event_loop, month.week_count()));
         let mut renderer = EguiRenderer::new(Arc::clone(&window), ui::CORNER_RADIUS);
         let mut warmup_month = month;
-        let mut warmup_selected = None;
-        renderer
-            .warmup(|ui| ui::render_calendar(ui, &mut warmup_month, today, &mut warmup_selected));
+        renderer.warmup(|ui| ui::render_calendar(ui, &mut warmup_month, today, &mut None));
 
         Self {
             window,
@@ -60,69 +58,75 @@ impl App {
 
     fn handle_event(&mut self, cf: &mut ControlFlow, event: Event<'_, AppEvent>) {
         match event {
-            Event::NewEvents(StartCause::Init) => {
-                let title = ZonedDateTime::now().strftime("%a %b %d").to_string();
-                self.tray_icon = Some(TrayIconBuilder::new().with_title(title).build().unwrap());
+            Event::NewEvents(StartCause::Init) => self.init_tray(),
+            Event::WindowEvent { event, .. } => self.handle_window_event(event, cf),
+            Event::RedrawRequested(_) => self.redraw(),
+            Event::UserEvent(AppEvent::DateChanged(new_date)) => self.on_date_changed(new_date),
+            Event::UserEvent(AppEvent::LeftClick(rect)) => self.toggle_popup(rect),
+            Event::UserEvent(AppEvent::RightClick(rect)) => println!("Right Click: {rect:?}"),
+            _ => (),
+        }
+    }
+
+    fn init_tray(&mut self) {
+        let title = ZonedDateTime::now().strftime("%a %b %d").to_string();
+        self.tray_icon = Some(TrayIconBuilder::new().with_title(title).build().unwrap());
+    }
+
+    fn handle_window_event(&mut self, event: WindowEvent<'_>, cf: &mut ControlFlow) {
+        self.renderer.handle_window_event(&event);
+        match event {
+            WindowEvent::CloseRequested => {
+                println!("The close button was pressed, stopping");
+                *cf = ControlFlow::Exit;
             }
-            Event::WindowEvent { event, .. } => {
-                self.renderer.handle_window_event(&event);
-                match event {
-                    WindowEvent::CloseRequested => {
-                        println!("The close button was pressed, stopping");
-                        *cf = ControlFlow::Exit;
-                    }
-                    WindowEvent::Focused(false) => {
-                        self.window.set_visible(false);
-                    }
-                    _ => {
-                        self.window.request_redraw();
-                    }
-                }
+            WindowEvent::Focused(false) => {
+                self.window.set_visible(false);
             }
-            Event::RedrawRequested(_) => {
-                let prev_month = self.month;
-                let prev_selected = self.selected;
-                self.renderer.render(|ui| {
-                    ui::render_calendar(ui, &mut self.month, self.today, &mut self.selected)
-                });
-                if self.month != prev_month || self.selected != prev_selected {
-                    if self.month.week_count() != prev_month.week_count() {
-                        self.window.set_inner_size(LogicalSize::new(
-                            ui::WINDOW_WIDTH,
-                            ui::window_height(self.month.week_count()),
-                        ));
-                    }
-                    self.window.request_redraw();
-                }
-            }
-            Event::UserEvent(AppEvent::DateChanged(new_date)) => {
-                println!("New tick: {new_date}");
-                self.today = new_date.date();
-                if let Some(tray) = &self.tray_icon {
-                    tray.set_title(Some(new_date.strftime("%a %b %d").to_string()));
-                }
+            _ => {
                 self.window.request_redraw();
             }
-            Event::UserEvent(AppEvent::LeftClick(tray_icon_event)) => {
-                println!("Left Click: {tray_icon_event:?}");
-                if self.window.is_visible() {
-                    self.window.set_visible(false);
-                } else {
-                    let win_width = self.window.outer_size().width as f64;
-                    let x = tray_icon_event.position.x + (tray_icon_event.size.width as f64 / 2.0)
-                        - (win_width / 2.0);
-                    let y = tray_icon_event.position.y + tray_icon_event.size.height as f64;
+        }
+    }
 
-                    self.window.set_outer_position(PhysicalPosition::new(x, y));
-                    self.window.set_visible(true);
-                    self.window.set_focus();
-                    self.window.request_redraw();
-                }
+    fn redraw(&mut self) {
+        let prev_month = self.month;
+        let prev_selected = self.selected;
+        self.renderer
+            .render(|ui| ui::render_calendar(ui, &mut self.month, self.today, &mut self.selected));
+        if self.month != prev_month || self.selected != prev_selected {
+            if self.month.week_count() != prev_month.week_count() {
+                self.window.set_inner_size(LogicalSize::new(
+                    ui::WINDOW_WIDTH,
+                    ui::window_height(self.month.week_count()),
+                ));
             }
-            Event::UserEvent(AppEvent::RightClick(tray_icon_event)) => {
-                println!("Right Click: {tray_icon_event:?}");
-            }
-            _ => (),
+            self.window.request_redraw();
+        }
+    }
+
+    fn on_date_changed(&mut self, new_date: ZonedDateTime) {
+        println!("New tick: {new_date}");
+        self.today = new_date.date();
+        if let Some(tray) = &self.tray_icon {
+            tray.set_title(Some(new_date.strftime("%a %b %d").to_string()));
+        }
+        self.window.request_redraw();
+    }
+
+    fn toggle_popup(&self, rect: Rect) {
+        println!("Left Click: {rect:?}");
+        if self.window.is_visible() {
+            self.window.set_visible(false);
+        } else {
+            let win_width = self.window.outer_size().width as f64;
+            let x = rect.position.x + (rect.size.width as f64 / 2.0) - (win_width / 2.0);
+            let y = rect.position.y + rect.size.height as f64;
+
+            self.window.set_outer_position(PhysicalPosition::new(x, y));
+            self.window.set_visible(true);
+            self.window.set_focus();
+            self.window.request_redraw();
         }
     }
 }
