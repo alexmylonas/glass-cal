@@ -88,7 +88,7 @@ pub fn render_calendar(
                 title_color,
             );
             if title_resp.clicked() {
-                *month = CalendarMonth::new();
+                *month = month.reset_to_today();
             }
 
             ui.add_space(HEADER_GAP);

@@ -1,8 +1,9 @@
 use jiff::{ToSpan, ZonedDateTime, civil::Date};
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum WeekStart {
-    #[allow(dead_code)]
     Sunday,
     Monday,
 }
@@ -19,12 +20,23 @@ pub struct CalendarCell {
 }
 
 impl CalendarMonth {
-    pub fn new() -> Self {
+    pub fn with_week_start(start_at: WeekStart) -> Self {
         let d = ZonedDateTime::now();
         Self {
             first: d.date().first_of_month(),
-            start_at: WeekStart::Monday,
+            start_at,
         }
+    }
+
+    pub fn set_week_start(self, start_at: WeekStart) -> Self {
+        Self {
+            first: self.first,
+            start_at,
+        }
+    }
+
+    pub fn reset_to_today(&self) -> Self {
+        Self::with_week_start(self.start_at)
     }
 
     #[allow(dead_code)]
