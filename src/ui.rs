@@ -98,12 +98,17 @@ pub fn render_calendar(
                 for header in month.short_weekday_headers() {
                     let (rect, _) = ui
                         .allocate_exact_size(Vec2::new(col_width, WEEKDAY_HEIGHT), Sense::hover());
+                    let color = if matches!(header, "Sa" | "Su") {
+                        Color32::from_rgba_unmultiplied(255, 118, 108, 210)
+                    } else {
+                        Color32::from_white_alpha(145)
+                    };
                     ui.painter().text(
                         rect.center(),
                         Align2::CENTER_CENTER,
                         header,
                         font_medium(10.5),
-                        Color32::from_white_alpha(145),
+                        color,
                     );
                 }
             });
@@ -165,6 +170,11 @@ pub fn render_calendar(
                             (font_semibold(12.0), Color32::from_rgb(20, 22, 28))
                         } else if is_today {
                             (font_semibold(12.0), Color32::WHITE)
+                        } else if cell.in_month && cell.is_weekend() {
+                            (
+                                font_regular(12.0),
+                                Color32::from_rgba_unmultiplied(255, 130, 120, 215),
+                            )
                         } else if cell.in_month {
                             (font_regular(12.0), Color32::from_white_alpha(238))
                         } else {

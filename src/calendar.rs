@@ -1,4 +1,7 @@
-use jiff::{ToSpan, ZonedDateTime, civil::Date};
+use jiff::{
+    ToSpan, ZonedDateTime,
+    civil::{Date, Weekday},
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -17,6 +20,12 @@ pub struct CalendarMonth {
 pub struct CalendarCell {
     pub date: Date,
     pub in_month: bool,
+}
+
+impl CalendarCell {
+    pub fn is_weekend(&self) -> bool {
+        matches!(self.date.weekday(), Weekday::Saturday | Weekday::Sunday)
+    }
 }
 
 impl CalendarMonth {
