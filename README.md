@@ -1,8 +1,15 @@
 <p align="center">
-  <img src="assets/icon.png" width="96" height="96" alt="GlassCal Icon" />
+  <img src="https://raw.githubusercontent.com/alexmylonas/glass-cal/main/assets/icon.png" width="96" height="96" alt="GlassCal Icon" />
 </p>
 
 <h1 align="center">GlassCal</h1>
+
+<p align="center">
+  <a href="https://github.com/alexmylonas/glass-cal/actions/workflows/ci.yml"><img src="https://github.com/alexmylonas/glass-cal/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="https://github.com/alexmylonas/glass-cal/releases/latest"><img src="https://img.shields.io/github/v/release/alexmylonas/glass-cal" alt="Latest Release" /></a>
+  <a href="https://crates.io/crates/glasscal"><img src="https://img.shields.io/crates/v/glasscal" alt="crates.io" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT" /></a>
+</p>
 
 <p align="center">
   A minimal, GPU-rendered macOS menu-bar calendar written in pure Rust (<code>egui</code> + <code>wgpu</code> + <code>tao</code> + <code>tray-icon</code> + <code>window-vibrancy</code> + <code>jiff</code>).<br />
@@ -10,9 +17,9 @@
 </p>
 
 <p align="center">
-  <img src="assets/calendar.png" height="215" alt="GlassCal Calendar Popover" />
+  <img src="https://raw.githubusercontent.com/alexmylonas/glass-cal/main/assets/calendar.png" height="215" alt="GlassCal Calendar Popover" />
   &nbsp;&nbsp;&nbsp;
-  <img src="assets/settings.png" height="215" alt="GlassCal Settings Window" />
+  <img src="https://raw.githubusercontent.com/alexmylonas/glass-cal/main/assets/settings.png" height="215" alt="GlassCal Settings Window" />
 </p>
 
 ## Features
@@ -31,9 +38,21 @@
 
 ## Installation
 
+### Homebrew (Recommended)
+
+```sh
+brew install --cask alexmylonas/tap/glasscal
+```
+
 ### Prebuilt App (GitHub Releases)
 
 Download `GlassCal-macos-universal.zip` from the [latest GitHub Release](https://github.com/alexmylonas/glass-cal/releases/latest), unzip it, and move `GlassCal.app` to `/Applications`.
+
+### Cargo (`crates.io`)
+
+```sh
+cargo install glasscal
+```
 
 ### Build `.app` Bundle from Source
 
@@ -46,16 +65,6 @@ cd glass-cal
 # Build dist/GlassCal.app for your Mac (ad-hoc signed; no Apple Developer account required)
 ./scripts/bundle-macos.sh
 cp -R dist/GlassCal.app /Applications/
-```
-
-### Build CLI Binary via Cargo
-
-```sh
-# Build and install to ~/.cargo/bin/glasscal
-cargo install --path .
-
-# Or run directly in release mode
-cargo run --release
 ```
 
 ## Configuration

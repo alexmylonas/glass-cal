@@ -10,6 +10,7 @@ repository = "https://github.com/alexmylonas/glass-cal"
 license = "MIT"
 keywords = ["macos", "calendar", "menubar", "egui", "liquid-glass"]
 categories = ["gui", "date-and-time"]
+exclude = [".github/", "assets/", "macos/", "scripts/"]
 
 [dependencies]
 egui = { version = "0.38.1", features = ["default_fonts"] }
