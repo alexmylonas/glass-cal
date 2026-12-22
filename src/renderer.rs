@@ -2,10 +2,10 @@ use std::sync::Arc;
 
 use egui::{Event as EguiEvent, PointerButton, Pos2, RawInput, Rect, Vec2};
 use egui_wgpu::wgpu::{
-    self, CommandEncoderDescriptor, CurrentSurfaceTexture, Device, DeviceDescriptor, Instance,
-    InstanceDescriptor, LoadOp, Operations, PowerPreference, Queue, RenderPassColorAttachment,
-    RenderPassDescriptor, RequestAdapterOptions, StoreOp, Surface, SurfaceConfiguration,
-    TextureViewDescriptor,
+    self, Adapter, CommandEncoderDescriptor, CurrentSurfaceTexture, Device, DeviceDescriptor,
+    Instance, InstanceDescriptor, LoadOp, Operations, PowerPreference, Queue,
+    RenderPassColorAttachment, RenderPassDescriptor, RequestAdapterOptions, StoreOp, Surface,
+    SurfaceConfiguration, TextureViewDescriptor,
 };
 use egui_wgpu::{Renderer, RendererOptions, ScreenDescriptor};
 use tao::event::{ElementState, MouseButton, WindowEvent};
@@ -27,10 +27,17 @@ use window_vibrancy::{
     apply_liquid_glass, apply_vibrancy,
 };
 
-pub struct EguiRenderer {
-    surface: Surface<'static>,
+#[derive(Clone)]
+pub struct GpuContext {
+    instance: Instance,
+    adapter: Adapter,
     device: Device,
     queue: Queue,
+}
+
+pub struct EguiRenderer {
+    gpu: GpuContext,
+    surface: Surface<'static>,
     config: SurfaceConfiguration,
     ctx: egui::Context,
     renderer: Renderer,
@@ -43,11 +50,10 @@ pub struct EguiRenderer {
 
 impl EguiRenderer {
     pub fn new(window: Arc<Window>, corner_radius: f64) -> Self {
-        let size = window.inner_size();
         let instance = Instance::new(InstanceDescriptor::new_without_display_handle());
 
         #[cfg(target_os = "macos")]
-        let (surface, _metal_view) = create_macos_glass_surface(&instance, &window, corner_radius);
+        let (surface, metal_view) = create_macos_glass_surface(&instance, &window, corner_radius);
 
         #[cfg(not(target_os = "macos"))]
         let surface = {
@@ -69,7 +75,57 @@ impl EguiRenderer {
             pollster::block_on(adapter.request_device(&DeviceDescriptor::default()))
                 .expect("failed to create wgpu device");
 
-        let caps = surface.get_capabilities(&adapter);
+        let gpu = GpuContext {
+            instance,
+            adapter,
+            device,
+            queue,
+        };
+
+        Self::from_surface(
+            gpu,
+            window,
+            surface,
+            #[cfg(target_os = "macos")]
+            metal_view,
+        )
+    }
+
+    /// Creates a renderer for an additional window reusing an existing GPU device & queue.
+    pub fn with_gpu(gpu: GpuContext, window: Arc<Window>, corner_radius: f64) -> Self {
+        #[cfg(target_os = "macos")]
+        let (surface, metal_view) =
+            create_macos_glass_surface(&gpu.instance, &window, corner_radius);
+
+        #[cfg(not(target_os = "macos"))]
+        let surface = {
+            let _ = corner_radius;
+            gpu.instance
+                .create_surface(Arc::clone(&window))
+                .expect("failed to create wgpu surface")
+        };
+
+        Self::from_surface(
+            gpu,
+            window,
+            surface,
+            #[cfg(target_os = "macos")]
+            metal_view,
+        )
+    }
+
+    pub fn gpu(&self) -> GpuContext {
+        self.gpu.clone()
+    }
+
+    fn from_surface(
+        gpu: GpuContext,
+        window: Arc<Window>,
+        surface: Surface<'static>,
+        #[cfg(target_os = "macos")] _metal_view: Retained<NSView>,
+    ) -> Self {
+        let size = window.inner_size();
+        let caps = surface.get_capabilities(&gpu.adapter);
         // egui expects a non-sRGB (gamma-space) target format
         let format = caps
             .formats
@@ -100,19 +156,18 @@ impl EguiRenderer {
             view_formats: vec![],
             desired_maximum_frame_latency: 2,
             ..surface
-                .get_default_config(&adapter, size.width.max(1), size.height.max(1))
+                .get_default_config(&gpu.adapter, size.width.max(1), size.height.max(1))
                 .expect("surface unsupported by adapter")
         };
-        surface.configure(&device, &config);
+        surface.configure(&gpu.device, &config);
 
         let ctx = egui::Context::default();
         configure_fonts(&ctx);
-        let renderer = Renderer::new(&device, format, RendererOptions::default());
+        let renderer = Renderer::new(&gpu.device, format, RendererOptions::default());
 
         Self {
+            gpu,
             surface,
-            device,
-            queue,
             config,
             ctx,
             renderer,
@@ -128,7 +183,7 @@ impl EguiRenderer {
         if width > 0 && height > 0 {
             self.config.width = width;
             self.config.height = height;
-            self.surface.configure(&self.device, &self.config);
+            self.surface.configure(&self.gpu.device, &self.config);
         }
     }
 
@@ -187,8 +242,12 @@ impl EguiRenderer {
             let mut full_output = self.ctx.run_ui(raw_input, &mut run_ui);
             for (id, image_deltas) in full_output.textures_delta.set.drain() {
                 for image_delta in image_deltas {
-                    self.renderer
-                        .update_texture(&self.device, &self.queue, id, &image_delta);
+                    self.renderer.update_texture(
+                        &self.gpu.device,
+                        &self.gpu.queue,
+                        id,
+                        &image_delta,
+                    );
                 }
             }
             for id in full_output.textures_delta.free.drain() {
@@ -233,7 +292,7 @@ impl EguiRenderer {
         for (id, image_deltas) in full_output.textures_delta.set.drain() {
             for image_delta in image_deltas {
                 self.renderer
-                    .update_texture(&self.device, &self.queue, id, &image_delta);
+                    .update_texture(&self.gpu.device, &self.gpu.queue, id, &image_delta);
             }
         }
         let textures_to_free: Vec<_> = full_output.textures_delta.free.drain().collect();
@@ -244,7 +303,7 @@ impl EguiRenderer {
                 for id in &textures_to_free {
                     self.renderer.free_texture(id);
                 }
-                self.surface.configure(&self.device, &self.config);
+                self.surface.configure(&self.gpu.device, &self.config);
                 self.window.request_redraw();
                 return;
             }
@@ -262,14 +321,15 @@ impl EguiRenderer {
             .create_view(&TextureViewDescriptor::default());
 
         let mut encoder = self
+            .gpu
             .device
             .create_command_encoder(&CommandEncoderDescriptor {
                 label: Some("egui_encoder"),
             });
 
         self.renderer.update_buffers(
-            &self.device,
-            &self.queue,
+            &self.gpu.device,
+            &self.gpu.queue,
             &mut encoder,
             &paint_jobs,
             &screen_descriptor,
@@ -299,8 +359,8 @@ impl EguiRenderer {
             );
         }
 
-        self.queue.submit(std::iter::once(encoder.finish()));
-        self.queue.present(output);
+        self.gpu.queue.submit(std::iter::once(encoder.finish()));
+        self.gpu.queue.present(output);
 
         for id in &textures_to_free {
             self.renderer.free_texture(id);

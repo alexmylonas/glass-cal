@@ -24,13 +24,14 @@ use tray_icon::{
 mod calendar;
 mod config;
 mod icon;
+mod login_item;
 mod renderer;
 mod settings_ui;
 mod ui;
 
 use calendar::CalendarMonth;
 use config::{Config, TopBarTitle};
-use renderer::EguiRenderer;
+use renderer::{EguiRenderer, GpuContext};
 
 const MENU_SETTINGS: &str = "settings";
 const MENU_CLOSE: &str = "close_window";
@@ -51,13 +52,19 @@ struct SettingsWindow {
 }
 
 impl SettingsWindow {
-    fn new(target: &EventLoopWindowTarget<AppEvent>, config: &Config) -> Self {
+    fn new(
+        target: &EventLoopWindowTarget<AppEvent>,
+        gpu: GpuContext,
+        config: &Config,
+        launch_at_login: bool,
+    ) -> Self {
         let window = Arc::new(build_settings_window(target));
         center_window_upper_third(&window);
-        let mut renderer = EguiRenderer::new(Arc::clone(&window), 0.0);
+        let mut renderer = EguiRenderer::with_gpu(gpu, Arc::clone(&window), 0.0);
         let mut warmup_config = config.clone();
+        let mut warmup_login = launch_at_login;
         renderer.warmup(|ui| {
-            settings_ui::render_settings(ui, &mut warmup_config);
+            settings_ui::render_settings(ui, &mut warmup_config, &mut warmup_login);
         });
         Self { window, renderer }
     }
@@ -65,6 +72,7 @@ impl SettingsWindow {
 
 struct App {
     config: Config,
+    launch_at_login: bool,
     tray_icon: Option<TrayIcon>,
     _app_menu: Option<Menu>,
     window: Arc<Window>,
@@ -79,7 +87,14 @@ struct App {
 
 impl App {
     fn new(event_loop: &EventLoop<AppEvent>) -> Self {
+        let first_launch = !Config::exists();
         let config = Config::load();
+        let launch_at_login = if first_launch && login_item::is_bundled_app() {
+            config.save();
+            login_item::set_enabled(true)
+        } else {
+            login_item::is_enabled()
+        };
         let month = CalendarMonth::with_week_start(config.week_start);
         let today = ZonedDateTime::now().date();
         let window = Arc::new(build_calendar_window(event_loop, month.week_count()));
@@ -90,6 +105,7 @@ impl App {
 
         Self {
             config,
+            launch_at_login,
             tray_icon: None,
             _app_menu: None,
             window,
@@ -190,10 +206,18 @@ impl App {
             self.window.set_visible(false);
         }
 
-        let settings = self
-            .settings
-            .get_or_insert_with(|| SettingsWindow::new(target, &self.config));
+        // Sync with live macOS System Settings -> Login Items state
+        self.launch_at_login = login_item::is_enabled();
 
+        let gpu = self.renderer.gpu();
+        let settings = self.settings.get_or_insert_with(|| {
+            SettingsWindow::new(target, gpu, &self.config, self.launch_at_login)
+        });
+
+        // Paint the first frame onto the Metal layer before revealing so there's no blank glass flash
+        settings.renderer.render(|ui| {
+            settings_ui::render_settings(ui, &mut self.config, &mut self.launch_at_login);
+        });
         settings.window.set_visible(true);
         settings.window.set_focus();
         settings.window.request_redraw();
@@ -301,15 +325,21 @@ impl App {
             && window_id == settings.window.id()
         {
             let prev_config = self.config.clone();
-            let mut changed = false;
+            let mut change = settings_ui::SettingsChange::default();
             settings.renderer.render(|ui| {
-                changed = settings_ui::render_settings(ui, &mut self.config);
+                change =
+                    settings_ui::render_settings(ui, &mut self.config, &mut self.launch_at_login);
             });
-            if changed {
+            if change.config_changed {
                 self.on_config_changed(&prev_config);
-                if let Some(settings) = &self.settings {
-                    settings.window.request_redraw();
-                }
+            }
+            if let Some(enabled) = change.login_item_toggled {
+                self.launch_at_login = login_item::set_enabled(enabled);
+            }
+            if (change.config_changed || change.login_item_toggled.is_some())
+                && let Some(settings) = &self.settings
+            {
+                settings.window.request_redraw();
             }
         }
     }
@@ -359,6 +389,9 @@ impl App {
             let y = rect.position.y + rect.size.height as f64;
 
             self.window.set_outer_position(PhysicalPosition::new(x, y));
+            self.renderer.render(|ui| {
+                ui::render_calendar(ui, &mut self.month, self.today, &mut self.selected)
+            });
             self.window.set_visible(true);
             self.window.set_focus();
             self.window.request_redraw();

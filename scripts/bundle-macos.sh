@@ -17,6 +17,7 @@ TARGET=""
 SIGN_DEV_ID=false
 NOTARIZE=false
 PACKAGE_ZIP=false
+PACKAGE_DMG=false
 NOTARY_PROFILE="${NOTARY_PROFILE:-glasscal-notary}"
 
 usage() {
@@ -29,7 +30,8 @@ Options:
   --sign               Sign with Developer ID Application (Hardened Runtime + timestamp)
   --notarize           Notarize with Apple and staple ticket (implies --sign --zip)
   --zip                Create distributable .zip and .sha256 in dist/
-  --release            Full release build (equivalent to: --universal --sign --notarize --zip)
+  --dmg                Create drag-to-Applications .dmg installer and .sha256 in dist/
+  --release            Full release build (equivalent to: --universal --sign --notarize --zip --dmg)
   -h, --help           Show this help message
 
 Environment overrides:
@@ -63,11 +65,16 @@ while [[ $# -gt 0 ]]; do
             PACKAGE_ZIP=true
             shift
             ;;
+        --dmg)
+            PACKAGE_DMG=true
+            shift
+            ;;
         --release)
             MODE="universal"
             SIGN_DEV_ID=true
             NOTARIZE=true
             PACKAGE_ZIP=true
+            PACKAGE_DMG=true
             shift
             ;;
         -h|--help)
@@ -189,4 +196,92 @@ if [[ "$PACKAGE_ZIP" == true ]]; then
     (cd "$OUT_DIR" && shasum -a 256 "$(basename "$FINAL_ZIP")" > "$(basename "$FINAL_ZIP").sha256")
     echo "Packaged $FINAL_ZIP"
     echo "Checksum: $(cat "$FINAL_ZIP.sha256")"
+fi
+
+if [[ "$PACKAGE_DMG" == true ]]; then
+    FINAL_DMG="$OUT_DIR/$APP_NAME-macos-$ZIP_SUFFIX.dmg"
+    RW_DMG="$OUT_DIR/.$APP_NAME-rw.dmg"
+    DMG_STAGE="$OUT_DIR/.dmg-stage"
+
+    rm -rf "$DMG_STAGE" "$RW_DMG" "$FINAL_DMG" "$FINAL_DMG.sha256"
+    mkdir -p "$DMG_STAGE/.background"
+    cp -R "$APP_DIR" "$DMG_STAGE/$APP_NAME.app"
+    ln -s /Applications "$DMG_STAGE/Applications"
+    cp "$ROOT_DIR/macos/dmg-background.tiff" "$DMG_STAGE/.background/background.tiff"
+    cp "$ROOT_DIR/macos/AppIcon.icns" "$DMG_STAGE/.VolumeIcon.icns"
+
+    echo "Creating styled $FINAL_DMG..."
+    hdiutil create \
+        -volname "$APP_NAME" \
+        -srcfolder "$DMG_STAGE" \
+        -ov \
+        -format UDRW \
+        -fs HFS+ \
+        "$RW_DMG" >/dev/null
+    rm -rf "$DMG_STAGE"
+
+    ATTACH_OUT="$(hdiutil attach -readwrite -noverify -noautoopen "$RW_DMG")"
+    DEV_NODE="$(echo "$ATTACH_OUT" | awk '$1 ~ /^\/dev\// {print $1; exit}')"
+    MOUNT_DIR="$(echo "$ATTACH_OUT" | awk -F'\t' '/\/Volumes\// {print $NF; exit}')"
+    VOL_NAME="$(basename "$MOUNT_DIR")"
+
+    cleanup_dmg() {
+        if [[ -n "${DEV_NODE:-}" ]]; then
+            hdiutil detach "$DEV_NODE" -quiet 2>/dev/null || true
+        fi
+        rm -f "$RW_DMG"
+    }
+    trap cleanup_dmg EXIT
+
+    if command -v SetFile >/dev/null 2>&1; then
+        SetFile -a C "$MOUNT_DIR"
+        SetFile -a V "$MOUNT_DIR/.background" "$MOUNT_DIR/.VolumeIcon.icns"
+    fi
+
+    osascript <<APPLESCRIPT
+tell application "Finder"
+    tell disk "$VOL_NAME"
+        open
+        set current view of container window to icon view
+        set toolbar visible of container window to false
+        set statusbar visible of container window to false
+        set the bounds of container window to {400, 200, 1000, 580}
+        set viewOptions to the icon view options of container window
+        set arrangement of viewOptions to not arranged
+        set icon size of viewOptions to 108
+        set text size of viewOptions to 13
+        set background picture of viewOptions to file ".background:background.tiff"
+        set position of item "$APP_NAME.app" of container window to {172, 168}
+        set position of item "Applications" of container window to {428, 168}
+        close
+        open
+        update without registering applications
+        delay 2
+        close
+    end tell
+end tell
+APPLESCRIPT
+
+    sync
+    hdiutil detach "$DEV_NODE" -quiet
+    DEV_NODE=""
+    trap - EXIT
+    hdiutil convert "$RW_DMG" -format UDZO -imagekey zlib-level=9 -ov -o "$FINAL_DMG" >/dev/null
+    rm -f "$RW_DMG"
+
+    if [[ "$SIGN_ID" != "-" ]]; then
+        echo "Signing $FINAL_DMG..."
+        codesign --force --timestamp --sign "$SIGN_ID" "$FINAL_DMG"
+    fi
+
+    if [[ "$NOTARIZE" == true ]]; then
+        echo "Notarizing $FINAL_DMG..."
+        xcrun notarytool submit "$FINAL_DMG" --keychain-profile "$NOTARY_PROFILE" --wait
+        xcrun stapler staple "$FINAL_DMG"
+        xcrun stapler validate "$FINAL_DMG"
+    fi
+
+    (cd "$OUT_DIR" && shasum -a 256 "$(basename "$FINAL_DMG")" > "$(basename "$FINAL_DMG").sha256")
+    echo "Packaged $FINAL_DMG"
+    echo "Checksum: $(cat "$FINAL_DMG.sha256")"
 fi

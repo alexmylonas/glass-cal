@@ -29,6 +29,7 @@
 - **Flexible Menu-Bar Display** — Show the calendar icon alone, date (`Tue Dec 22`), date & time (`Tue Dec 22  02:25`), or both.
 - **Instant First Open & Near-Zero Idle CPU** — Pre-warms `egui` layout and uploads the font atlas while hidden at startup, then sleeps on `ControlFlow::Wait` between minute/day ticks.
 - **Clean Calendar UX** — Monday or Sunday week start, colorized weekends, dynamic 4–6 week window sizing, click the month header to jump back to today, and multi-monitor screen-edge clamping.
+- **Launch at Login** — Native macOS `SMAppService` integration in Settings (stays synced with *System Settings → General → Login Items*), with a LaunchAgent fallback for CLI builds.
 - **Keyboard Shortcuts**
   - `Esc` — Dismiss calendar popover or Settings window
   - `←` / `→` — Previous / next month
@@ -46,7 +47,7 @@ brew install --cask alexmylonas/tap/glasscal
 
 ### Prebuilt App (GitHub Releases)
 
-Download `GlassCal-macos-universal.zip` from the [latest GitHub Release](https://github.com/alexmylonas/glass-cal/releases/latest), unzip it, and move `GlassCal.app` to `/Applications`.
+Download `GlassCal-macos-universal.dmg` (or `.zip`) from the [latest GitHub Release](https://github.com/alexmylonas/glass-cal/releases/latest), open the disk image, and drag `GlassCal.app` into **Applications**.
 
 ### Cargo (`crates.io`)
 

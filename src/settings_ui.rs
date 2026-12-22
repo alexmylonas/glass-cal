@@ -7,16 +7,27 @@ use crate::config::{Config, TopBarTitle};
 use crate::renderer::{font_medium, font_regular, font_semibold};
 
 pub const SETTINGS_WIDTH: f64 = 340.0;
-pub const SETTINGS_HEIGHT: f64 = 246.0;
+pub const SETTINGS_HEIGHT: f64 = 322.0;
 
 const H_PAD: f32 = 18.0;
 const TITLEBAR_HEIGHT: f32 = 34.0;
 const CARD_RADIUS: u8 = 10;
 const ROW_HEIGHT: f32 = 38.0;
 
-/// Renders the macOS Settings window UI and returns `true` if `config` changed.
-pub fn render_settings(ui: &mut egui::Ui, config: &mut Config) -> bool {
+#[derive(Default)]
+pub struct SettingsChange {
+    pub config_changed: bool,
+    pub login_item_toggled: Option<bool>,
+}
+
+/// Renders the macOS Settings window UI and returns which settings changed.
+pub fn render_settings(
+    ui: &mut egui::Ui,
+    config: &mut Config,
+    launch_at_login: &mut bool,
+) -> SettingsChange {
     let before = config.clone();
+    let mut login_item_toggled = None;
 
     CentralPanel::default_margins()
         .frame(Frame::NONE)
@@ -117,9 +128,31 @@ pub fn render_settings(ui: &mut egui::Ui, config: &mut Config) -> bool {
                     config.week_start = next;
                 }
             });
+
+            ui.add_space(16.0);
+
+            // --- GENERAL section ---
+            section_label(ui, full_w, "GENERAL");
+            ui.add_space(6.0);
+
+            settings_card(ui, full_w, card_w, ROW_HEIGHT, |ui, card| {
+                row_label(ui, card, "Launch at login");
+                let toggle_rect = Rect::from_min_size(
+                    Pos2::new(card.right() - 14.0 - 36.0, card.center().y - 10.0),
+                    Vec2::new(36.0, 20.0),
+                );
+                if toggle_switch(ui, toggle_rect, "toggle_login", *launch_at_login) {
+                    let next = !*launch_at_login;
+                    *launch_at_login = next;
+                    login_item_toggled = Some(next);
+                }
+            });
         });
 
-    *config != before
+    SettingsChange {
+        config_changed: *config != before,
+        login_item_toggled,
+    }
 }
 
 fn section_label(ui: &mut egui::Ui, full_w: f32, text: &str) {

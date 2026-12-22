@@ -42,6 +42,10 @@ impl Config {
         Some(base.join("config.toml"))
     }
 
+    pub fn exists() -> bool {
+        Self::path().is_some_and(|p| p.exists())
+    }
+
     pub fn load() -> Self {
         let Some(path) = Self::path() else {
             return Self::default();
