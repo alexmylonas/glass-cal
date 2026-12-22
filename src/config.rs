@@ -36,9 +36,9 @@ impl Config {
     pub fn path() -> Option<PathBuf> {
         let home = std::env::var_os("HOME")?;
         #[cfg(target_os = "macos")]
-        let base = PathBuf::from(home).join("Library/Application Support/cal");
+        let base = PathBuf::from(home).join("Library/Application Support/glasscal");
         #[cfg(not(target_os = "macos"))]
-        let base = PathBuf::from(home).join(".config/cal");
+        let base = PathBuf::from(home).join(".config/glasscal");
         Some(base.join("config.toml"))
     }
 

@@ -1,9 +1,8 @@
-use egui::{
-    Align2, CentralPanel, Color32, FontFamily, FontId, Frame, Margin, Pos2, Sense, Stroke, Vec2,
-};
+use egui::{Align2, CentralPanel, Color32, Frame, Margin, Pos2, Sense, Stroke, Vec2};
 use jiff::civil::Date;
 
 use crate::calendar::CalendarMonth;
+use crate::renderer::{font_medium, font_regular, font_semibold};
 
 pub const CORNER_RADIUS: f64 = 14.0;
 pub const WINDOW_WIDTH: f64 = 224.0;
@@ -14,18 +13,6 @@ const HEADER_GAP: f32 = 8.0;
 const WEEKDAY_HEIGHT: f32 = 18.0;
 const WEEKDAY_GAP: f32 = 3.0;
 const ROW_HEIGHT: f32 = 25.0;
-
-fn font_regular(size: f32) -> FontId {
-    FontId::proportional(size)
-}
-
-fn font_medium(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Name("medium".into()))
-}
-
-fn font_semibold(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Name("semibold".into()))
-}
 
 pub fn window_height(weeks: usize) -> f64 {
     let fixed = PADDING * 2.0 + HEADER_HEIGHT + HEADER_GAP + WEEKDAY_HEIGHT + WEEKDAY_GAP;
@@ -74,7 +61,11 @@ pub fn render_calendar(
                 *month = month.next();
             }
 
-            let title_resp = ui.interact(title_rect, ui.id().with("month_title"), Sense::click());
+            let title_resp = ui.interact(
+                title_rect,
+                ui.scope_id().with("month_title"),
+                Sense::click(),
+            );
             let title_color = if title_resp.hovered() {
                 Color32::WHITE
             } else {
@@ -195,7 +186,7 @@ pub fn render_calendar(
 }
 
 fn nav_chevron(ui: &mut egui::Ui, rect: egui::Rect, id: &str, is_next: bool) -> bool {
-    let response = ui.interact(rect, ui.id().with(id), Sense::click());
+    let response = ui.interact(rect, ui.scope_id().with(id), Sense::click());
     if response.hovered() {
         ui.painter()
             .circle_filled(rect.center(), 10.5, Color32::from_white_alpha(28));

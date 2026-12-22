@@ -48,11 +48,14 @@ impl CalendarMonth {
         Self::with_week_start(self.start_at)
     }
 
-    #[allow(dead_code)]
-    pub fn weekday_headers(&self) -> [&'static str; 7] {
-        match self.start_at {
-            WeekStart::Sunday => ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"],
-            WeekStart::Monday => ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
+    pub fn is_same_month(&self, date: Date) -> bool {
+        self.first == date.first_of_month()
+    }
+
+    pub fn with_date(&self, date: Date) -> Self {
+        Self {
+            first: date.first_of_month(),
+            start_at: self.start_at,
         }
     }
 
@@ -63,7 +66,7 @@ impl CalendarMonth {
         }
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn title(&self) -> String {
         self.first.strftime("%B %Y").to_string()
     }
@@ -170,5 +173,18 @@ mod tests {
         assert_eq!(cells[5].date, jiff::civil::date(2026, 8, 1));
         assert_eq!(cells[35].date, jiff::civil::date(2026, 8, 31));
         assert_eq!(cells[41].date, jiff::civil::date(2026, 9, 6));
+    }
+
+    #[test]
+    fn check_sunday_week_start_and_rollover() {
+        let dec = CalendarMonth::from_month(jiff::civil::date(2026, 12, 31))
+            .set_week_start(WeekStart::Sunday);
+        assert_eq!(dec.short_weekday_headers()[0], "Su");
+        assert!(dec.is_same_month(jiff::civil::date(2026, 12, 1)));
+        assert!(!dec.is_same_month(jiff::civil::date(2027, 1, 1)));
+
+        let jan = dec.with_date(jiff::civil::date(2027, 1, 1));
+        assert!(jan.is_same_month(jiff::civil::date(2027, 1, 15)));
+        assert_eq!(jan.short_weekday_headers()[0], "Su");
     }
 }

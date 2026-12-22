@@ -1,7 +1,9 @@
 use std::sync::{Arc, Mutex, OnceLock};
 
-use egui::epaint::text::{FontData, FontDefinitions, FontFamily, FontId, FontTweak, Fonts, TextOptions, VariationCoords};
 use egui::Color32;
+use egui::epaint::text::{
+    FontData, FontDefinitions, FontFamily, FontId, FontTweak, Fonts, TextOptions, VariationCoords,
+};
 use tray_icon::Icon;
 
 const ICON_PX: u32 = 40; // 20x20 pt @ 2x Retina
@@ -12,9 +14,8 @@ static ICON_FONTS: OnceLock<Mutex<Fonts>> = OnceLock::new();
 fn icon_fonts() -> &'static Mutex<Fonts> {
     ICON_FONTS.get_or_init(|| {
         let mut defs = FontDefinitions::empty();
-        #[cfg(target_os = "macos")]
-        if let Ok(bytes) = std::fs::read("/System/Library/Fonts/SFNS.ttf") {
-            let mut data = FontData::from_owned(bytes);
+        if let Some(bytes) = crate::renderer::sf_font_bytes() {
+            let mut data = FontData::from_static(bytes);
             data.tweak = FontTweak {
                 coords: VariationCoords::new([(b"wght", 700.0), (b"opsz", 17.0)]),
                 ..Default::default()
@@ -155,9 +156,10 @@ fn draw_centered_digits(
             let dy = glyph.pos.y + uv.offset.y;
 
             // Measure actual non-transparent ink pixels so centering is optically exact
+            let pixels = atlas.pixels();
             for py in 0..gh {
                 for px in 0..gw {
-                    if atlas.pixels[(v0 + py) * atlas_w + (u0 + px)].a() > 16 {
+                    if pixels[(v0 + py) * atlas_w + (u0 + px)].a() > 16 {
                         let gx = dx + px as f32;
                         let gy = dy + py as f32;
                         min_x = min_x.min(gx);
@@ -168,7 +170,14 @@ fn draw_centered_digits(
                 }
             }
 
-            placed.push(PlacedGlyph { dx, dy, u0, v0, gw, gh });
+            placed.push(PlacedGlyph {
+                dx,
+                dy,
+                u0,
+                v0,
+                gw,
+                gh,
+            });
         }
     }
 
@@ -181,6 +190,7 @@ fn draw_centered_digits(
     let shift_x = (target_cx - ink_cx).round();
     let shift_y = (target_cy - ink_cy).round();
 
+    let pixels = atlas.pixels();
     for g in placed {
         let base_x = (g.dx + shift_x).round() as isize;
         let base_y = (g.dy + shift_y).round() as isize;
@@ -194,7 +204,7 @@ fn draw_centered_digits(
                 if cx < 0 || cx >= w as isize {
                     continue;
                 }
-                let src_a = atlas.pixels[(g.v0 + py) * atlas_w + (g.u0 + px)].a() as f32 / 255.0;
+                let src_a = pixels[(g.v0 + py) * atlas_w + (g.u0 + px)].a() as f32 / 255.0;
                 if src_a > 0.0 {
                     let dst = &mut canvas[cy as usize * w + cx as usize];
                     *dst = (*dst + src_a * (1.0 - *dst)).min(1.0);
@@ -213,7 +223,12 @@ mod tests {
         for day in [1_i8, 9, 21, 31] {
             let rgba = render_calendar_rgba(day);
             assert_eq!(rgba.len(), (ICON_PX * ICON_PX * 4) as usize);
-            let non_zero = rgba.chunks_exact(4).filter(|px| px[3] > 0).count();
+            let non_zero = rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|px| px[3] > 0)
+                .count();
             assert!(non_zero > 100, "day {day} icon had too few visible pixels");
         }
     }

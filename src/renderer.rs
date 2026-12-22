@@ -5,14 +5,12 @@ use egui_wgpu::wgpu::{
     self, CommandEncoderDescriptor, CurrentSurfaceTexture, Device, DeviceDescriptor, Instance,
     InstanceDescriptor, LoadOp, Operations, PowerPreference, Queue, RenderPassColorAttachment,
     RenderPassDescriptor, RequestAdapterOptions, StoreOp, Surface, SurfaceConfiguration,
-    TextureFormat, TextureViewDescriptor,
+    TextureViewDescriptor,
 };
 use egui_wgpu::{Renderer, RendererOptions, ScreenDescriptor};
 use tao::event::{ElementState, MouseButton, WindowEvent};
 use tao::window::Window;
 
-#[cfg(target_os = "macos")]
-use std::ptr::NonNull;
 #[cfg(target_os = "macos")]
 use objc2::{MainThreadMarker, rc::Retained};
 #[cfg(target_os = "macos")]
@@ -21,6 +19,8 @@ use objc2_app_kit::{NSAutoresizingMaskOptions, NSView};
 use raw_window_handle::{
     AppKitDisplayHandle, AppKitWindowHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle,
 };
+#[cfg(target_os = "macos")]
+use std::ptr::NonNull;
 #[cfg(target_os = "macos")]
 use window_vibrancy::{
     LiquidGlassOptions, NSGlassEffectViewStyle, NSVisualEffectMaterial, NSVisualEffectState,
@@ -32,7 +32,6 @@ pub struct EguiRenderer {
     device: Device,
     queue: Queue,
     config: SurfaceConfiguration,
-    format: TextureFormat,
     ctx: egui::Context,
     renderer: Renderer,
     pending_events: Vec<EguiEvent>,
@@ -62,6 +61,7 @@ impl EguiRenderer {
             power_preference: PowerPreference::LowPower,
             compatible_surface: Some(&surface),
             force_fallback_adapter: false,
+            ..Default::default()
         }))
         .expect("no suitable GPU adapter found");
 
@@ -95,18 +95,18 @@ impl EguiRenderer {
         let config = SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format,
-            width: size.width.max(1),
-            height: size.height.max(1),
             present_mode: caps.present_modes[0],
             alpha_mode,
             view_formats: vec![],
             desired_maximum_frame_latency: 2,
+            ..surface
+                .get_default_config(&adapter, size.width.max(1), size.height.max(1))
+                .expect("surface unsupported by adapter")
         };
         surface.configure(&device, &config);
 
         let ctx = egui::Context::default();
-        #[cfg(target_os = "macos")]
-        configure_macos_fonts(&ctx);
+        configure_fonts(&ctx);
         let renderer = Renderer::new(&device, format, RendererOptions::default());
 
         Self {
@@ -114,7 +114,6 @@ impl EguiRenderer {
             device,
             queue,
             config,
-            format,
             ctx,
             renderer,
             pending_events: Vec::new(),
@@ -185,13 +184,15 @@ impl EguiRenderer {
                 .or_default()
                 .native_pixels_per_point = Some(scale);
 
-            let full_output = self.ctx.run_ui(raw_input, &mut run_ui);
-            for (id, image_delta) in &full_output.textures_delta.set {
-                self.renderer
-                    .update_texture(&self.device, &self.queue, *id, image_delta);
+            let mut full_output = self.ctx.run_ui(raw_input, &mut run_ui);
+            for (id, image_deltas) in full_output.textures_delta.set.drain() {
+                for image_delta in image_deltas {
+                    self.renderer
+                        .update_texture(&self.device, &self.queue, id, &image_delta);
+                }
             }
-            for id in &full_output.textures_delta.free {
-                self.renderer.free_texture(id);
+            for id in full_output.textures_delta.free.drain() {
+                self.renderer.free_texture(&id);
             }
         }
     }
@@ -214,7 +215,7 @@ impl EguiRenderer {
             .or_default()
             .native_pixels_per_point = Some(scale);
 
-        let full_output = self.ctx.run_ui(raw_input, run_ui);
+        let mut full_output = self.ctx.run_ui(raw_input, run_ui);
         let needs_repaint = full_output
             .viewport_output
             .get(&egui::ViewportId::ROOT)
@@ -229,19 +230,28 @@ impl EguiRenderer {
             pixels_per_point: full_output.pixels_per_point,
         };
 
-        for (id, image_delta) in &full_output.textures_delta.set {
-            self.renderer
-                .update_texture(&self.device, &self.queue, *id, image_delta);
+        for (id, image_deltas) in full_output.textures_delta.set.drain() {
+            for image_delta in image_deltas {
+                self.renderer
+                    .update_texture(&self.device, &self.queue, id, &image_delta);
+            }
         }
+        let textures_to_free: Vec<_> = full_output.textures_delta.free.drain().collect();
 
         let output = match self.surface.get_current_texture() {
             CurrentSurfaceTexture::Success(tex) | CurrentSurfaceTexture::Suboptimal(tex) => tex,
             CurrentSurfaceTexture::Outdated | CurrentSurfaceTexture::Lost => {
+                for id in &textures_to_free {
+                    self.renderer.free_texture(id);
+                }
                 self.surface.configure(&self.device, &self.config);
                 self.window.request_redraw();
                 return;
             }
             _ => {
+                for id in &textures_to_free {
+                    self.renderer.free_texture(id);
+                }
                 self.window.request_redraw();
                 return;
             }
@@ -290,9 +300,9 @@ impl EguiRenderer {
         }
 
         self.queue.submit(std::iter::once(encoder.finish()));
-        output.present();
+        self.queue.present(output);
 
-        for id in &full_output.textures_delta.free {
+        for id in &textures_to_free {
             self.renderer.free_texture(id);
         }
 
@@ -300,52 +310,87 @@ impl EguiRenderer {
             self.window.request_redraw();
         }
     }
+}
 
-    #[allow(dead_code)]
-    pub fn format(&self) -> TextureFormat {
-        self.format
-    }
+pub(crate) fn font_regular(size: f32) -> egui::FontId {
+    egui::FontId::proportional(size)
+}
+
+pub(crate) fn font_medium(size: f32) -> egui::FontId {
+    egui::FontId::new(size, egui::FontFamily::Name("medium".into()))
+}
+
+pub(crate) fn font_semibold(size: f32) -> egui::FontId {
+    egui::FontId::new(size, egui::FontFamily::Name("semibold".into()))
 }
 
 #[cfg(target_os = "macos")]
-fn configure_macos_fonts(ctx: &egui::Context) {
-    let Ok(bytes) = std::fs::read("/System/Library/Fonts/SFNS.ttf") else {
-        return;
-    };
-    let bytes: &'static [u8] = Box::leak(bytes.into_boxed_slice());
+pub(crate) fn sf_font_bytes() -> Option<&'static [u8]> {
+    use std::sync::OnceLock;
+    static BYTES: OnceLock<Option<&'static [u8]>> = OnceLock::new();
+    *BYTES.get_or_init(|| {
+        std::fs::read("/System/Library/Fonts/SFNS.ttf")
+            .ok()
+            .map(|b| Box::leak(b.into_boxed_slice()) as &'static [u8])
+    })
+}
 
-    let make_sf = |wght: f32| {
-        let mut data = egui::FontData::from_static(bytes);
-        data.tweak = egui::FontTweak {
-            coords: egui::epaint::text::VariationCoords::new([(b"wght", wght), (b"opsz", 17.0)]),
-            ..Default::default()
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn sf_font_bytes() -> Option<&'static [u8]> {
+    None
+}
+
+fn configure_fonts(ctx: &egui::Context) {
+    if let Some(bytes) = sf_font_bytes() {
+        let make_sf = |wght: f32| {
+            let mut data = egui::FontData::from_static(bytes);
+            data.tweak = egui::FontTweak {
+                coords: egui::epaint::text::VariationCoords::new([
+                    (b"wght", wght),
+                    (b"opsz", 17.0),
+                ]),
+                ..Default::default()
+            };
+            Arc::new(data)
         };
-        Arc::new(data)
-    };
 
-    let mut fonts = egui::FontDefinitions::empty();
-    fonts.font_data.insert("sf_regular".into(), make_sf(430.0));
-    fonts.font_data.insert("sf_medium".into(), make_sf(520.0));
-    fonts.font_data.insert("sf_semibold".into(), make_sf(600.0));
+        let mut fonts = egui::FontDefinitions::empty();
+        fonts.font_data.insert("sf_regular".into(), make_sf(430.0));
+        fonts.font_data.insert("sf_medium".into(), make_sf(520.0));
+        fonts.font_data.insert("sf_semibold".into(), make_sf(600.0));
 
-    fonts.families.insert(
-        egui::FontFamily::Proportional,
-        vec!["sf_regular".into()],
-    );
-    fonts.families.insert(
-        egui::FontFamily::Monospace,
-        vec!["sf_regular".into()],
-    );
-    fonts.families.insert(
-        egui::FontFamily::Name("medium".into()),
-        vec!["sf_medium".into()],
-    );
-    fonts.families.insert(
-        egui::FontFamily::Name("semibold".into()),
-        vec!["sf_semibold".into()],
-    );
+        fonts
+            .families
+            .insert(egui::FontFamily::Proportional, vec!["sf_regular".into()]);
+        fonts
+            .families
+            .insert(egui::FontFamily::Monospace, vec!["sf_regular".into()]);
+        fonts.families.insert(
+            egui::FontFamily::Name("medium".into()),
+            vec!["sf_medium".into()],
+        );
+        fonts.families.insert(
+            egui::FontFamily::Name("semibold".into()),
+            vec!["sf_semibold".into()],
+        );
 
-    ctx.set_fonts(fonts);
+        ctx.set_fonts(fonts);
+    } else {
+        // Ensure custom weight families always exist so UI rendering never panics if SFNS.ttf is unavailable.
+        let mut fonts = egui::FontDefinitions::default();
+        let fallback = fonts
+            .families
+            .get(&egui::FontFamily::Proportional)
+            .cloned()
+            .unwrap_or_default();
+        fonts
+            .families
+            .insert(egui::FontFamily::Name("medium".into()), fallback.clone());
+        fonts
+            .families
+            .insert(egui::FontFamily::Name("semibold".into()), fallback);
+        ctx.set_fonts(fonts);
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -372,7 +417,9 @@ fn create_macos_glass_surface(
     metal_view.setAutoresizingMask(
         NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
     );
-    if let Some(layer) = metal_view.layer() {
+    if corner_radius > 0.0
+        && let Some(layer) = metal_view.layer()
+    {
         layer.setCornerRadius(corner_radius);
         layer.setMasksToBounds(true);
     }
@@ -387,7 +434,7 @@ fn create_macos_glass_surface(
             window,
             NSVisualEffectMaterial::HudWindow,
             Some(NSVisualEffectState::Active),
-            Some(corner_radius),
+            (corner_radius > 0.0).then_some(corner_radius),
         );
     }
 
@@ -402,4 +449,28 @@ fn create_macos_glass_surface(
     .expect("failed to create wgpu surface");
 
     (surface, metal_view)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn custom_font_families_are_registered() {
+        let ctx = egui::Context::default();
+        configure_fonts(&ctx);
+        let mut out = ctx.run_ui(RawInput::default(), |ui| {
+            let title = ui.painter().layout_no_wrap(
+                "Dec 2026".into(),
+                font_semibold(13.5),
+                egui::Color32::WHITE,
+            );
+            let day =
+                ui.painter()
+                    .layout_no_wrap("Mo".into(), font_medium(10.5), egui::Color32::WHITE);
+            assert!(!title.is_empty());
+            assert!(!day.is_empty());
+        });
+        out.textures_delta.clear();
+    }
 }

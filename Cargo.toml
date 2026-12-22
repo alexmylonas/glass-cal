@@ -1,11 +1,19 @@
 [package]
-name = "cal"
+name = "glasscal"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.95"
+authors = ["Alex Mylonas <git@alexmylonas.com>"]
+description = "Minimal native macOS menu-bar calendar with Liquid Glass"
+readme = "README.md"
+repository = "https://github.com/alexmylonas/glass-cal"
+license = "MIT"
+keywords = ["macos", "calendar", "menubar", "egui", "liquid-glass"]
+categories = ["gui", "date-and-time"]
 
 [dependencies]
-egui = "0.35.0"
-egui-wgpu = "0.35.0"
+egui = { version = "0.38.1", features = ["default_fonts"] }
+egui-wgpu = "0.38.1"
 jiff = "1.1.1"
 pollster = "1.0.3"
 serde = { version = "1.0.230", features = ["derive"] }
@@ -19,3 +27,9 @@ raw-window-handle = "0.6.2"
 objc2 = "0.6.5"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSView", "NSResponder", "objc2-core-foundation", "objc2-quartz-core"] }
 objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["std", "CALayer", "objc2-core-foundation"] }
+
+[profile.release]
+strip = true
+lto = true
+codegen-units = 1
+
