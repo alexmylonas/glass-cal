@@ -254,11 +254,14 @@ impl App {
                         KeyCode::Comma if cmd => self.open_settings(target),
                         KeyCode::ArrowLeft if !cmd => self.set_month(self.month.prev()),
                         KeyCode::ArrowRight if !cmd => self.set_month(self.month.next()),
-                        _ => self.window.request_redraw(),
+                        _ if self.window.is_visible() => self.window.request_redraw(),
+                        _ => {}
                     }
                 }
                 _ => {
-                    self.window.request_redraw();
+                    if self.window.is_visible() {
+                        self.window.request_redraw();
+                    }
                 }
             }
             return;
@@ -280,11 +283,14 @@ impl App {
                         KeyCode::Escape => settings.window.set_visible(false),
                         KeyCode::KeyW if cmd => settings.window.set_visible(false),
                         KeyCode::KeyQ if cmd => *cf = ControlFlow::Exit,
-                        _ => settings.window.request_redraw(),
+                        _ if settings.window.is_visible() => settings.window.request_redraw(),
+                        _ => {}
                     }
                 }
                 _ => {
-                    settings.window.request_redraw();
+                    if settings.window.is_visible() {
+                        settings.window.request_redraw();
+                    }
                 }
             }
         }
@@ -299,11 +305,16 @@ impl App {
                 ui::window_height(self.month.week_count()),
             ));
         }
-        self.window.request_redraw();
+        if self.window.is_visible() {
+            self.window.request_redraw();
+        }
     }
 
     fn redraw(&mut self, window_id: WindowId) {
         if window_id == self.window.id() {
+            if !self.window.is_visible() {
+                return;
+            }
             let prev_month = self.month;
             let prev_selected = self.selected;
             self.renderer.render(|ui| {
@@ -324,6 +335,9 @@ impl App {
         if let Some(settings) = &mut self.settings
             && window_id == settings.window.id()
         {
+            if !settings.window.is_visible() {
+                return;
+            }
             let prev_config = self.config.clone();
             let mut change = settings_ui::SettingsChange::default();
             settings.renderer.render(|ui| {
@@ -338,6 +352,7 @@ impl App {
             }
             if (change.config_changed || change.login_item_toggled.is_some())
                 && let Some(settings) = &self.settings
+                && settings.window.is_visible()
             {
                 settings.window.request_redraw();
             }
@@ -367,7 +382,9 @@ impl App {
                 self.set_month(self.month.with_date(self.today));
             }
             self.apply_tray_appearance(&now, true);
-            self.window.request_redraw();
+            if self.window.is_visible() {
+                self.window.request_redraw();
+            }
         } else if self.config.title == TopBarTitle::DateTime {
             self.apply_tray_appearance(&now, false);
         }

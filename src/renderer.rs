@@ -304,14 +304,19 @@ impl EguiRenderer {
                     self.renderer.free_texture(id);
                 }
                 self.surface.configure(&self.gpu.device, &self.config);
-                self.window.request_redraw();
+                if self.window.is_visible() {
+                    self.window.request_redraw();
+                }
                 return;
             }
-            _ => {
+            // Do not re-request a redraw when occluded/timed out/invalid, or hidden/occluded
+            // windows will spin in a tight 100% CPU RedrawRequested loop.
+            CurrentSurfaceTexture::Occluded
+            | CurrentSurfaceTexture::Timeout
+            | CurrentSurfaceTexture::Validation => {
                 for id in &textures_to_free {
                     self.renderer.free_texture(id);
                 }
-                self.window.request_redraw();
                 return;
             }
         };
@@ -366,7 +371,7 @@ impl EguiRenderer {
             self.renderer.free_texture(id);
         }
 
-        if needs_repaint {
+        if needs_repaint && self.window.is_visible() {
             self.window.request_redraw();
         }
     }
