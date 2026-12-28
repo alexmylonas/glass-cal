@@ -36,16 +36,18 @@ pub struct GpuContext {
 }
 
 pub struct EguiRenderer {
-    gpu: GpuContext,
-    surface: Surface<'static>,
-    config: SurfaceConfiguration,
-    ctx: egui::Context,
+    // Field drop order is significant: drop GPU/egui resources and the wgpu Surface
+    // (which borrows the Metal view's CAMetalLayer) before `_metal_view` and `window`.
     renderer: Renderer,
+    surface: Surface<'static>,
+    ctx: egui::Context,
+    config: SurfaceConfiguration,
     pending_events: Vec<EguiEvent>,
     cursor_pos: Pos2,
-    window: Arc<Window>,
+    gpu: GpuContext,
     #[cfg(target_os = "macos")]
     _metal_view: Retained<NSView>,
+    window: Arc<Window>,
 }
 
 impl EguiRenderer {
@@ -154,7 +156,7 @@ impl EguiRenderer {
             present_mode: caps.present_modes[0],
             alpha_mode,
             view_formats: vec![],
-            desired_maximum_frame_latency: 2,
+            desired_maximum_frame_latency: 1,
             ..surface
                 .get_default_config(&gpu.adapter, size.width.max(1), size.height.max(1))
                 .expect("surface unsupported by adapter")
@@ -166,32 +168,45 @@ impl EguiRenderer {
         let renderer = Renderer::new(&gpu.device, format, RendererOptions::default());
 
         Self {
-            gpu,
-            surface,
-            config,
-            ctx,
             renderer,
+            surface,
+            ctx,
+            config,
             pending_events: Vec::new(),
             cursor_pos: Pos2::ZERO,
-            window,
+            gpu,
             #[cfg(target_os = "macos")]
             _metal_view,
+            window,
         }
     }
 
+    pub fn clear_hover(&mut self) {
+        self.pending_events.clear();
+        self.pending_events.push(EguiEvent::PointerGone);
+    }
+
     pub fn resize(&mut self, width: u32, height: u32) {
-        if width > 0 && height > 0 {
+        if width > 0 && height > 0 && (width != self.config.width || height != self.config.height) {
             self.config.width = width;
             self.config.height = height;
             self.surface.configure(&self.gpu.device, &self.config);
         }
     }
 
+    fn sync_surface_size(&mut self) {
+        let size = self.window.inner_size();
+        self.resize(size.width, size.height);
+    }
+
     pub fn handle_window_event(&mut self, event: &WindowEvent<'_>) {
-        let scale = self.window.scale_factor() as f32;
+        let scale = (self.window.scale_factor() as f32).max(1.0);
         match event {
             WindowEvent::Resized(size) => {
                 self.resize(size.width, size.height);
+            }
+            WindowEvent::ScaleFactorChanged { new_inner_size, .. } => {
+                self.resize(new_inner_size.width, new_inner_size.height);
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor_pos = Pos2::new(position.x as f32 / scale, position.y as f32 / scale);
@@ -222,7 +237,8 @@ impl EguiRenderer {
     /// Pre-parse fonts, stabilize egui's initial layout pass, and upload the font atlas
     /// to the GPU at startup so the first popover open renders instantaneously.
     pub fn warmup(&mut self, mut run_ui: impl FnMut(&mut egui::Ui)) {
-        let scale = self.window.scale_factor() as f32;
+        self.sync_surface_size();
+        let scale = (self.window.scale_factor() as f32).max(1.0);
         let screen_size_points = Vec2::new(
             self.config.width as f32 / scale,
             self.config.height as f32 / scale,
@@ -257,7 +273,8 @@ impl EguiRenderer {
     }
 
     pub fn render(&mut self, run_ui: impl FnMut(&mut egui::Ui)) {
-        let scale = self.window.scale_factor() as f32;
+        self.sync_surface_size();
+        let scale = (self.window.scale_factor() as f32).max(1.0);
         let screen_size_points = Vec2::new(
             self.config.width as f32 / scale,
             self.config.height as f32 / scale,
@@ -390,14 +407,104 @@ pub(crate) fn font_semibold(size: f32) -> egui::FontId {
 }
 
 #[cfg(target_os = "macos")]
+struct MmapRegion {
+    ptr: NonNull<u8>,
+    len: usize,
+}
+
+// SAFETY: `MmapRegion` holds a read-only (`PROT_READ | MAP_PRIVATE`) mapping whose bytes
+// are immutable for the lifetime of the region.
+#[cfg(target_os = "macos")]
+unsafe impl Send for MmapRegion {}
+#[cfg(target_os = "macos")]
+unsafe impl Sync for MmapRegion {}
+
+#[cfg(target_os = "macos")]
+impl MmapRegion {
+    fn map_readonly(path: &std::path::Path) -> Option<Self> {
+        use std::ffi::{c_int, c_void};
+        use std::os::fd::AsRawFd;
+
+        const PROT_READ: c_int = 0x0001;
+        const MAP_PRIVATE: c_int = 0x0002;
+
+        unsafe extern "C" {
+            fn mmap(
+                addr: *mut c_void,
+                len: usize,
+                prot: c_int,
+                flags: c_int,
+                fd: c_int,
+                offset: i64,
+            ) -> *mut c_void;
+        }
+
+        let file = std::fs::File::open(path).ok()?;
+        let metadata = file.metadata().ok()?;
+        if !metadata.is_file() {
+            return None;
+        }
+        let len = usize::try_from(metadata.len()).ok()?;
+        if len == 0 || len > isize::MAX as usize {
+            return None;
+        }
+
+        // SAFETY: `fd` is a valid open regular file descriptor, `len` is non-zero and
+        // <= `isize::MAX`, `offset` is 0, and `PROT_READ | MAP_PRIVATE` creates a
+        // read-only private file-backed mapping.
+        let ptr = unsafe {
+            mmap(
+                std::ptr::null_mut(),
+                len,
+                PROT_READ,
+                MAP_PRIVATE,
+                file.as_raw_fd(),
+                0,
+            )
+        };
+        // POSIX guarantees that closing the file descriptor does not invalidate the mapping.
+        drop(file);
+
+        let map_failed = std::ptr::without_provenance_mut::<c_void>(usize::MAX);
+        if ptr == map_failed {
+            return None;
+        }
+        let ptr = NonNull::new(ptr.cast::<u8>())?;
+        Some(Self { ptr, len })
+    }
+
+    fn as_slice(&self) -> &[u8] {
+        // SAFETY: `self.ptr` is a valid non-null read-only mmap of `self.len` bytes
+        // (`0 < len <= isize::MAX`). For `/System/Library/Fonts/SFNS.ttf`, the file lives
+        // on macOS's sealed, read-only Signed System Volume and cannot be truncated.
+        unsafe { std::slice::from_raw_parts(self.ptr.as_ptr(), self.len) }
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for MmapRegion {
+    fn drop(&mut self) {
+        use std::ffi::{c_int, c_void};
+        unsafe extern "C" {
+            fn munmap(addr: *mut c_void, len: usize) -> c_int;
+        }
+        // SAFETY: `self.ptr` and `self.len` came directly from a successful `mmap` call.
+        unsafe {
+            let _ = munmap(self.ptr.as_ptr().cast::<c_void>(), self.len);
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
 pub(crate) fn sf_font_bytes() -> Option<&'static [u8]> {
+    use std::path::Path;
     use std::sync::OnceLock;
-    static BYTES: OnceLock<Option<&'static [u8]>> = OnceLock::new();
-    *BYTES.get_or_init(|| {
-        std::fs::read("/System/Library/Fonts/SFNS.ttf")
-            .ok()
-            .map(|b| Box::leak(b.into_boxed_slice()) as &'static [u8])
-    })
+
+    static FONT_MMAP: OnceLock<Option<MmapRegion>> = OnceLock::new();
+    FONT_MMAP
+        .get_or_init(|| MmapRegion::map_readonly(Path::new("/System/Library/Fonts/SFNS.ttf")))
+        .as_ref()
+        .map(MmapRegion::as_slice)
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -458,6 +565,56 @@ fn configure_fonts(ctx: &egui::Context) {
     }
 }
 
+/// Disables AppKit's `NSTextInputContext` on tao's `TaoView` subclass so macOS does not
+/// spawn the ~13 MB `AutoFill (GlassCal)` ViewBridge helper when a window gains focus.
+/// GlassCal has no text fields; raw `keyDown:`/`keyUp:` and menu shortcuts continue to work.
+#[cfg(target_os = "macos")]
+fn disable_text_input_context(root_view: &NSView) {
+    use objc2::runtime::{AnyClass, AnyObject, Imp, Sel};
+    use objc2::{ClassType, ffi, sel};
+    use std::sync::Once;
+
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        unsafe extern "C" fn nil_input_context(_this: *mut AnyObject, _cmd: Sel) -> *mut AnyObject {
+            std::ptr::null_mut()
+        }
+
+        unsafe extern "C" fn noop_interpret_key_events(
+            _this: *mut AnyObject,
+            _cmd: Sel,
+            _events: *mut AnyObject,
+        ) {
+        }
+
+        let obj: &AnyObject = root_view.as_ref();
+        let cls: &AnyClass = obj.class();
+        // Only patch tao's NSView subclass, never NSView itself.
+        if cls == NSView::class() {
+            return;
+        }
+        let cls_ptr = cls as *const AnyClass as *mut AnyClass;
+        unsafe {
+            let input_ctx_imp: Imp = std::mem::transmute::<
+                unsafe extern "C" fn(*mut AnyObject, Sel) -> *mut AnyObject,
+                Imp,
+            >(nil_input_context);
+            ffi::class_replaceMethod(cls_ptr, sel!(inputContext), input_ctx_imp, c"@@:".as_ptr());
+
+            let interpret_imp: Imp = std::mem::transmute::<
+                unsafe extern "C" fn(*mut AnyObject, Sel, *mut AnyObject),
+                Imp,
+            >(noop_interpret_key_events);
+            ffi::class_replaceMethod(
+                cls_ptr,
+                sel!(interpretKeyEvents:),
+                interpret_imp,
+                c"v@:@".as_ptr(),
+            );
+        }
+    });
+}
+
 #[cfg(target_os = "macos")]
 fn create_macos_glass_surface(
     instance: &Instance,
@@ -474,6 +631,8 @@ fn create_macos_glass_surface(
         RawWindowHandle::AppKit(handle) => unsafe { handle.ns_view.cast::<NSView>().as_ref() },
         _ => panic!("expected an AppKit window handle on macOS"),
     };
+
+    disable_text_input_context(root_view);
 
     // Host wgpu's CAMetalLayer inside a child NSView so native glass/vibrancy
     // inserted below it renders behind our UI instead of covering it.
@@ -537,5 +696,59 @@ mod tests {
             assert!(!day.is_empty());
         });
         out.textures_delta.clear();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn sf_font_bytes_uses_readonly_mmap() {
+        let first = sf_font_bytes().expect("SFNS.ttf should map on macOS");
+        let second = sf_font_bytes().expect("repeated sf_font_bytes should succeed");
+        assert!(std::ptr::eq(first.as_ptr(), second.as_ptr()));
+        assert_eq!(first.len(), second.len());
+
+        let disk_len = std::fs::metadata("/System/Library/Fonts/SFNS.ttf")
+            .expect("SFNS.ttf metadata")
+            .len() as usize;
+        assert_eq!(first.len(), disk_len);
+        assert!(first.len() > 1024);
+        // TrueType / OpenType / TTC header magic
+        assert!(
+            matches!(
+                &first[..4],
+                [0x00, 0x01, 0x00, 0x00] | b"OTTO" | b"true" | b"ttcf"
+            ),
+            "unexpected font magic bytes: {:?}",
+            &first[..4]
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mmap_region_handles_valid_empty_missing_and_dir() {
+        let dir = std::env::temp_dir().join(format!("glasscal_mmap_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp test dir");
+
+        // Directory should be rejected
+        assert!(MmapRegion::map_readonly(&dir).is_none());
+
+        // Missing file should be rejected
+        assert!(MmapRegion::map_readonly(&dir.join("missing.bin")).is_none());
+
+        // Empty file should be rejected
+        let empty = dir.join("empty.bin");
+        std::fs::write(&empty, b"").expect("write empty file");
+        assert!(MmapRegion::map_readonly(&empty).is_none());
+
+        // Non-empty file should map accurately and unmap on Drop
+        let valid = dir.join("valid.bin");
+        let payload = b"GlassCal mmap verification payload 0123456789";
+        std::fs::write(&valid, payload).expect("write valid file");
+        {
+            let region = MmapRegion::map_readonly(&valid).expect("map valid file");
+            assert_eq!(region.as_slice(), payload);
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
